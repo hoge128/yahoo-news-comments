@@ -1,0 +1,418 @@
+let isFetching = false;
+let shouldStop = false;
+let originalUrl = null;
+let navigationCount = 0;
+let currentArticleData = null;
+let currentComments = [];
+let currentArticleId = null;
+let currentBaseUrl = null;
+let targetTabId = null;
+
+function sleep(ms) {
+  return new Promise(function(resolve) { setTimeout(resolve, ms); });
+}
+
+function sendMessagePromise(tabId, message) {
+  return new Promise((resolve, reject) => {
+    chrome.tabs.sendMessage(tabId, message, (response) => {
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message));
+      } else {
+        resolve(response);
+      }
+    });
+  });
+}
+
+function tabUpdatePromise(tabId, updateProperties) {
+  return new Promise((resolve) => {
+    chrome.tabs.update(tabId, updateProperties, () => resolve());
+  });
+}
+
+function waitForTabLoad(tabId) {
+  return new Promise((resolve) => {
+    const onUpdated = (updatedTabId, changeInfo) => {
+      if (updatedTabId === tabId && changeInfo.status === 'complete') {
+        chrome.tabs.onUpdated.removeListener(onUpdated);
+        resolve();
+      }
+    };
+    chrome.tabs.onUpdated.addListener(onUpdated);
+  });
+}
+
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (request.action === 'getStatus') {
+    sendResponse({ isFetching });
+    return false;
+  }
+  
+  if (request.action === 'stopFetch') {
+    if (isFetching) {
+      shouldStop = true;
+      sendResponse({ success: true, message: '停止処理を開始しました。現在のデータでダウンロードします。' });
+    } else {
+      sendResponse({ success: false, message: '取得処理は実行されていません' });
+    }
+    return false;
+  }
+  
+  if (request.action === 'startFetch') {
+    if (isFetching) {
+      sendResponse({ success: false, message: '既に取得中です' });
+      return false;
+    }
+    isFetching = true;
+    shouldStop = false;
+    navigationCount = 0;
+    currentComments = [];
+    currentArticleData = null;
+    currentArticleId = null;
+    currentBaseUrl = null;
+    
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      if (!tabs[0]) {
+        isFetching = false;
+        sendResponse({ success: false, message: 'タブが見つかりません' });
+        return;
+      }
+      
+      const tab = tabs[0];
+      const url = tab.url;
+      originalUrl = url;
+      targetTabId = tab.id;
+      
+      if (!url || !url.match(/https:\/\/news\.yahoo\.co\.jp\/(articles\/[a-f0-9]+|pickup\/\d+)/)) {
+        isFetching = false;
+        sendResponse({ success: false, message: 'Yahoo!ニュースの記事ページで実行してください' });
+        return;
+      }
+      
+      const isPickup = url.match(/\/pickup\/\d+/);
+      
+      if (isPickup) {
+        resolvePickupArticleUrl(tab.id, url, sendResponse);
+      } else {
+        const articleId = url.match(/\/articles\/([a-f0-9]+)/)[1];
+        const articleUrl = url.replace(/\/?(\?.*)?$/, '').replace(/\/comments$/, '');
+        const commentsUrl = articleUrl + '/comments';
+        
+        fetchArticleAndComments(tab.id, articleId, articleUrl, commentsUrl, sendResponse);
+      }
+    });
+    
+    return true;
+  }
+});
+
+async function resolvePickupArticleUrl(tabId, pickupUrl, sendResponse) {
+  try {
+    const currentUrl = (await chrome.tabs.get(tabId)).url;
+    const isOnPickupPage = currentUrl === pickupUrl || currentUrl.startsWith(pickupUrl + '?');
+    
+    if (!isOnPickupPage) {
+      await tabUpdatePromise(tabId, { url: pickupUrl });
+      await waitForTabLoad(tabId);
+      await sleep(1000);
+      navigationCount++;
+    }
+    
+    let articleUrl;
+    try {
+      const result = await sendMessagePromise(tabId, { action: 'getArticleUrlFromPickup' });
+      if (result && result.articleUrl) {
+        articleUrl = result.articleUrl;
+      }
+    } catch (e) {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['content.js']
+      });
+      await sleep(500);
+      
+      try {
+        const result = await sendMessagePromise(tabId, { action: 'getArticleUrlFromPickup' });
+        if (result && result.articleUrl) {
+          articleUrl = result.articleUrl;
+        }
+      } catch (e2) {}
+    }
+    
+    if (!articleUrl) {
+      isFetching = false;
+      sendResponse({ success: false, message: '記事URLを取得できませんでした' });
+      return;
+    }
+    
+    const articleId = articleUrl.match(/\/articles\/([a-f0-9]+)/)[1];
+    const commentsUrl = articleUrl + '/comments';
+    
+    fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl, sendResponse);
+  } catch (err) {
+    isFetching = false;
+    sendResponse({ success: false, message: 'エラー: ' + err.message });
+  }
+}
+
+async function fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl, sendResponse) {
+  let articleData = { title: '', mediaName: '', publishDate: '', body: '' };
+  currentArticleId = articleId;
+  currentBaseUrl = commentsUrl;
+  
+  try {
+    const currentUrl = (await chrome.tabs.get(tabId)).url;
+    const isOnArticlePage = currentUrl === articleUrl || currentUrl.startsWith(articleUrl + '?');
+    
+    if (!isOnArticlePage) {
+      await tabUpdatePromise(tabId, { url: articleUrl });
+      await waitForTabLoad(tabId);
+      await sleep(1000);
+      navigationCount++;
+    }
+    
+    if (shouldStop) {
+      downloadComments({
+        articleId,
+        articleUrl: articleUrl,
+        articleData: articleData,
+        comments: currentComments
+      }, sendResponse);
+      return;
+    }
+    
+    try {
+      const bodyResult = await sendMessagePromise(tabId, { action: 'getArticleBody' });
+      if (bodyResult && bodyResult.body) {
+        articleData = bodyResult.body;
+        currentArticleData = articleData;
+      }
+    } catch (e) {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['content.js']
+      });
+      await sleep(500);
+      
+      try {
+        const bodyResult = await sendMessagePromise(tabId, { action: 'getArticleBody' });
+        if (bodyResult && bodyResult.body) {
+          articleData = bodyResult.body;
+          currentArticleData = articleData;
+        }
+      } catch (e2) {}
+    }
+  } catch (e) {}
+  
+  fetchAllPages(tabId, articleId, commentsUrl, 1, [], articleData, sendResponse);
+}
+
+async function fetchAllPages(tabId, articleId, baseUrl, pageNum, allComments, articleData, sendResponse) {
+  if (shouldStop) {
+    downloadComments({
+      articleId,
+      articleUrl: baseUrl.replace('/comments', ''),
+      articleData: currentArticleData || articleData,
+      comments: currentComments
+    }, sendResponse);
+    return;
+  }
+  
+  const pageUrl = pageNum === 1 ? baseUrl : baseUrl + '?page=' + pageNum;
+  
+  try {
+    await tabUpdatePromise(tabId, { url: pageUrl });
+    await waitForTabLoad(tabId);
+    await sleep(1000);
+    navigationCount++;
+    
+    let result;
+    try {
+      result = await sendMessagePromise(tabId, { 
+        action: 'extractCommentsFromPage', 
+        articleId 
+      });
+    } catch (e) {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['content.js']
+      });
+      await sleep(500);
+      
+      try {
+        result = await sendMessagePromise(tabId, { 
+          action: 'extractCommentsFromPage', 
+          articleId 
+        });
+      } catch (e2) {
+        result = null;
+      }
+    }
+    
+    if (result && result.comments) {
+      allComments = allComments.concat(result.comments);
+      currentComments = allComments;
+    }
+    
+    if (shouldStop) {
+      downloadComments({
+        articleId,
+        articleUrl: baseUrl.replace('/comments', ''),
+        articleData: currentArticleData || articleData,
+        comments: currentComments
+      }, sendResponse);
+      return;
+    }
+    
+    let hasNext = false;
+    try {
+      const checkResult = await sendMessagePromise(tabId, { action: 'checkNextPage' });
+      hasNext = checkResult && checkResult.hasNext;
+    } catch (e) {
+      hasNext = false;
+    }
+    
+    if (hasNext && pageNum < 100) {
+      await sleep(800);
+      
+      if (shouldStop) {
+        downloadComments({
+          articleId,
+          articleUrl: baseUrl.replace('/comments', ''),
+          articleData: currentArticleData || articleData,
+          comments: currentComments
+        }, sendResponse);
+        return;
+      }
+      
+      await fetchAllPages(tabId, articleId, baseUrl, pageNum + 1, allComments, articleData, sendResponse);
+    } else {
+      if (allComments.length > 0) {
+        if (!articleData.title) {
+          try {
+            const titleResult = await sendMessagePromise(tabId, { action: 'getArticleTitle' });
+            if (titleResult && titleResult.title) {
+              articleData.title = titleResult.title;
+            }
+          } catch (e) {}
+        }
+        
+        downloadComments({
+          articleId,
+          articleUrl: baseUrl.replace('/comments', ''),
+          articleData: articleData,
+          comments: allComments
+        }, sendResponse);
+      } else {
+        isFetching = false;
+        sendResponse({ success: false, message: 'コメントが見つかりませんでした' });
+      }
+    }
+  } catch (err) {
+    isFetching = false;
+    sendResponse({ success: false, message: 'エラー: ' + err.message });
+  }
+}
+
+function downloadComments(data, sendResponse) {
+  const wasStopped = shouldStop;
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, -5);
+  const filename = `yahoo_news_comments_${data.articleId}_${timestamp}.txt`;
+  const articleData = data.articleData || {};
+  
+  let content = `Yahoo!ニュース 抽出結果\n`;
+  content += `========================================\n`;
+  content += `記事ID: ${data.articleId}\n`;
+  content += `記事URL: ${data.articleUrl}\n`;
+  content += `記事タイトル: ${articleData.title || '不明'}\n`;
+  if (articleData.mediaName) {
+    content += `メディア: ${articleData.mediaName}\n`;
+  }
+  if (articleData.publishDate) {
+    content += `公開日: ${articleData.publishDate}\n`;
+  }
+  content += `取得日時: ${new Date().toLocaleString('ja-JP')}\n`;
+  content += `コメント件数: ${data.comments.length}件\n`;
+  if (wasStopped) {
+    content += `（停止ボタンにより途中終了）\n`;
+  }
+  content += `========================================\n\n`;
+  
+  content += `【記事本文】\n`;
+  content += `----------------------------------------\n`;
+  if (articleData.body) {
+    content += `${articleData.body}\n`;
+  } else {
+    content += `（記事本文を取得できませんでした）\n`;
+  }
+  content += `----------------------------------------\n\n`;
+  
+  content += `【コメント】\n`;
+  content += `========================================\n\n`;
+  
+  data.comments.forEach((comment, index) => {
+    content += `[${index + 1}] ${comment.userName || '名無し'}\n`;
+    content += `投稿日: ${comment.date || '不明'}\n`;
+    content += `${comment.text}\n`;
+    if (comment.replyCount > 0) {
+      content += `返信: ${comment.replyCount}件\n`;
+    }
+    if (comment.reactions) {
+      const reactions = [];
+      if (comment.reactions.empathy > 0) reactions.push(`共感: ${comment.reactions.empathy}`);
+      if (comment.reactions.naruhodo > 0) reactions.push(`なるほど: ${comment.reactions.naruhodo}`);
+      if (comment.reactions.hmm > 0) reactions.push(`うーん: ${comment.reactions.hmm}`);
+      if (reactions.length > 0) {
+        content += `リアクション: ${reactions.join(', ')}\n`;
+      }
+    }
+    content += `\n`;
+  });
+  
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const reader = new FileReader();
+  reader.onload = async function() {
+    const message = wasStopped 
+      ? `${data.comments.length}件のコメントをダウンロードしました（停止）`
+      : `${data.comments.length}件のコメントをダウンロードしました`;
+    
+    sendResponse({ success: true, message, filename });
+    
+    setTimeout(async () => {
+      chrome.downloads.download({
+        url: reader.result,
+        filename: filename
+      }, (downloadId) => {
+        if (chrome.runtime.lastError) {
+          console.error('Download failed:', chrome.runtime.lastError.message);
+        }
+      });
+      
+      if (navigationCount > 0 && originalUrl && targetTabId) {
+        try {
+          const tab = await chrome.tabs.get(targetTabId);
+          await chrome.windows.update(tab.windowId, { focused: true });
+          await chrome.tabs.update(targetTabId, { active: true });
+          await sleep(500);
+          await chrome.scripting.executeScript({
+            target: { tabId: targetTabId },
+            func: (steps) => { window.history.go(-steps); },
+            args: [navigationCount]
+          });
+        } catch (e) {
+          console.error('Failed to go back:', e);
+        }
+      }
+      
+      isFetching = false;
+      shouldStop = false;
+      navigationCount = 0;
+      originalUrl = null;
+      currentComments = [];
+      currentArticleData = null;
+      currentArticleId = null;
+      currentBaseUrl = null;
+    }, 100);
+  };
+  reader.readAsDataURL(blob);
+}
