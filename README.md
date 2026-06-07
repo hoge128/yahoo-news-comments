@@ -14,13 +14,19 @@ Yahoo!ニュースの記事ページからコメントを全件取得し、記�
 
 ## インストール方法
 
-### Chrome/Edge で開発者モードで読み込み
+### ダウンロードしてインストール（推奨）
 
-1. このリポジトリをクローンまたはダウンロード
-2. Chrome で `chrome://extensions/` を開く
-3. 右上の「デベロッパーモード」をON
-4. 「パッケージ化されていない拡張機能を読み込む」をクリック
-5. このフォルダを選択
+1. [Releases](https://github.com/PeachGumi/yahoo-news-comments/releases) から最新のZIPファイルをダウンロード
+2. ZIPファイルを任意のフォルダに展開
+3. Chrome で `chrome://extensions/` を開く
+4. 右上の「デベロッパーモード」をON
+5. 「パッケージ化されていない拡張機能を読み込む」をクリック
+6. 展開したフォルダを選択
+
+### ソースからインストール（開発者向け）
+
+1. このリポジトリをクローン
+2. 上記の手順3〜6と同じ
 
 ## 使い方
 
@@ -84,6 +90,18 @@ yahoo-news-comments/
 ├── popup.js           # ポップアップ ロジック
 └── icons/             # アイコン (16/48/128px)
 ```
+
+## 開発者向け: リリース手順
+
+1. `manifest.json` の `version` を更新
+2. タグをpushしてReleaseを自動作成
+
+```bash
+git tag v1.1.0
+git push origin v1.1.0
+```
+
+GitHub Actionsが自動でZIPをビルドし、Releasesページにアップロードします。
 
 ## ライセンス
 
