@@ -22,6 +22,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return false;
   }
   
+  if (request.action === 'waitForArticleBody') {
+    waitForArticleBody().then((found) => {
+      sendResponse({ found });
+    });
+    return true;
+  }
+  
   if (request.action === 'getArticleBody') {
     const articleBody = extractArticleBody();
     sendResponse({ body: articleBody });
@@ -290,33 +297,101 @@ function extractCommentsFallback() {
   return comments;
 }
 
+function waitForArticleBody() {
+  return new Promise((resolve) => {
+    const bodySelectors = [
+      '[class*="article_body"]',
+      '[class*="newsBody"]',
+      '[class*="articleBody"]',
+      '.yahoo-article-body',
+      '[class*="ArticleBody"]',
+      '[class*="article-body"]',
+      'article'
+    ];
+    
+    const checkBody = () => {
+      for (const sel of bodySelectors) {
+        const el = document.querySelector(sel);
+        if (el && el.textContent.trim().length > 50) {
+          return true;
+        }
+      }
+      return false;
+    };
+    
+    if (checkBody()) {
+      resolve(true);
+      return;
+    }
+    
+    let attempts = 0;
+    const maxAttempts = 10;
+    
+    const interval = setInterval(() => {
+      attempts++;
+      if (checkBody()) {
+        clearInterval(interval);
+        resolve(true);
+        return;
+      }
+      if (attempts >= maxAttempts) {
+        clearInterval(interval);
+        resolve(false);
+      }
+    }, 300);
+  });
+}
+
 function extractArticleBody() {
   let title = '';
   let body = '';
   let mediaName = '';
   let publishDate = '';
   
-  const titleEl = document.querySelector('h1[class*="title"], [class*="newsTitle"], h1');
-  if (titleEl) {
-    title = titleEl.textContent.trim();
+  const titleSelectors = [
+    'h1[class*="title"]',
+    '[class*="newsTitle"]',
+    'h1',
+    '[class*="Headline"] h1',
+    '[class*="headline"] h1'
+  ];
+  for (const sel of titleSelectors) {
+    const el = document.querySelector(sel);
+    if (el && el.textContent.trim().length > 0) {
+      title = el.textContent.trim();
+      break;
+    }
   }
   
   if (!title) {
     title = document.title.replace(' - Yahoo!ニュース', '').trim();
   }
   
-  const mediaEl = document.querySelector('[class*="mediaName"], [class*="newsMedia"], a[href*="/media/"]');
+  const mediaEl = document.querySelector('[class*="mediaName"], [class*="newsMedia"], a[href*="/media/"], [class*="MediaName"], [class*="media_name"]');
   if (mediaEl) {
     mediaName = mediaEl.textContent.trim();
   }
   
-  const timeEl = document.querySelector('time, [class*="publishDate"], [class*="date"]');
+  const timeEl = document.querySelector('time, [class*="publishDate"], [class*="date"], [class*="Date"] time, [class*="Published"]');
   if (timeEl) {
     publishDate = timeEl.textContent.trim();
   }
   
-  const bodyEl = document.querySelector('[class*="article_body"], [class*="newsBody"], [class*="articleBody"], article p, .yahoo-article-body');
-  if (bodyEl) {
+  const bodySelectors = [
+    '[class*="article_body"]',
+    '[class*="newsBody"]',
+    '[class*="articleBody"]',
+    '.yahoo-article-body',
+    '[class*="ArticleBody"]',
+    '[class*="article-body"]',
+    '[class*="body"]',
+    'article'
+  ];
+  
+  for (const sel of bodySelectors) {
+    const bodyEl = document.querySelector(sel);
+    if (!bodyEl) continue;
+    
     const paragraphs = bodyEl.querySelectorAll('p');
     if (paragraphs.length > 0) {
       const texts = [];
@@ -326,14 +401,21 @@ function extractArticleBody() {
           texts.push(text);
         }
       });
-      body = texts.join('\n\n');
+      if (texts.join('\n\n').length > 50) {
+        body = texts.join('\n\n');
+        break;
+      }
     } else {
-      body = bodyEl.textContent.trim();
+      const text = bodyEl.textContent.trim();
+      if (text.length > 50) {
+        body = text;
+        break;
+      }
     }
   }
   
   if (!body) {
-    const mainEl = document.querySelector('main, [class*="article"], #article');
+    const mainEl = document.querySelector('main, [class*="article"], #article, [role="main"]');
     if (mainEl) {
       const paragraphs = mainEl.querySelectorAll('p');
       const texts = [];

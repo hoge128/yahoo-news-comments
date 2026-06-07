@@ -182,6 +182,10 @@ async function fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl
     }
     
     try {
+      try {
+        await sendMessagePromise(tabId, { action: 'waitForArticleBody' });
+      } catch (e) {}
+      
       const bodyResult = await sendMessagePromise(tabId, { action: 'getArticleBody' });
       if (bodyResult && bodyResult.body) {
         articleData = bodyResult.body;
@@ -193,6 +197,10 @@ async function fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl
         files: ['content.js']
       });
       await sleep(500);
+      
+      try {
+        await sendMessagePromise(tabId, { action: 'waitForArticleBody' });
+      } catch (e) {}
       
       try {
         const bodyResult = await sendMessagePromise(tabId, { action: 'getArticleBody' });
