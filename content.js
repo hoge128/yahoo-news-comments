@@ -5,9 +5,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
   
   if (request.action === 'extractCommentsFromPage') {
-    const result = extractCommentsData(request.articleId);
-    sendResponse(result);
-    return false;
+    extractCommentsWithReplies(request.articleId).then((result) => {
+      sendResponse(result);
+    });
+    return true;
   }
   
   if (request.action === 'checkNextPage') {
@@ -32,6 +33,12 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'getArticleBody') {
     const articleBody = extractArticleBody();
     sendResponse({ body: articleBody });
+    return false;
+  }
+  
+  if (request.action === 'checkNextArticlePage') {
+    const result = checkNextArticlePageExists();
+    sendResponse(result);
     return false;
   }
   
@@ -69,6 +76,33 @@ function checkNextPageExists() {
   return false;
 }
 
+async function extractCommentsWithReplies(articleId) {
+  const replyButtons = document.querySelectorAll('button, [role="button"], a');
+  const buttonsToClick = [];
+  
+  for (const btn of replyButtons) {
+    const text = btn.textContent.trim();
+    if (text.includes('返信') && (text.includes('件') || text.includes('表示') || text === '返信')) {
+      const match = text.match(/(\d+)件/);
+      if (match && parseInt(match[1]) === 0) continue;
+      buttonsToClick.push(btn);
+    }
+  }
+  
+  for (const btn of buttonsToClick) {
+    try {
+      btn.click();
+      await new Promise(resolve => setTimeout(resolve, 300));
+    } catch (e) {}
+  }
+  
+  if (buttonsToClick.length > 0) {
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
+  
+  return extractCommentsData(articleId);
+}
+
 function extractCommentsData(articleId) {
   const comments = [];
   
@@ -83,25 +117,44 @@ function extractCommentsData(articleId) {
     } catch (e) {}
   }
   
-  const commentElements = document.querySelectorAll('[data-cl-params*="cmt_id"]');
-  const processedIds = new Set();
+  const commentLis = document.querySelectorAll('li.sc-169yn8p-0, li[class*="iERLZJ"]');
   
-  commentElements.forEach((el) => {
-    const params = el.getAttribute('data-cl-params') || '';
-    const cmtIdMatch = params.match(/cmt_id:([^;]+)/);
-    if (!cmtIdMatch) return;
+  commentLis.forEach((li) => {
+    const allCmtElements = li.querySelectorAll('[data-cl-params*="cmt_id"]');
+    if (allCmtElements.length === 0) return;
     
-    const cmtId = cmtIdMatch[1];
-    if (processedIds.has(cmtId)) return;
-    processedIds.add(cmtId);
+    const processedIds = new Set();
+    let parentComment = null;
     
-    const container = findCommentContainer(el);
-    if (!container) return;
-    
-    const comment = extractCommentFromDOM(container);
-    if (comment && comment.text) {
-      comments.push(comment);
-    }
+    allCmtElements.forEach((el) => {
+      const params = el.getAttribute('data-cl-params') || '';
+      const cmtIdMatch = params.match(/cmt_id:([^;]+)/);
+      if (!cmtIdMatch) return;
+      
+      const cmtId = cmtIdMatch[1];
+      if (processedIds.has(cmtId)) return;
+      processedIds.add(cmtId);
+      
+      const container = findCommentContainer(el);
+      if (!container) return;
+      
+      const comment = extractCommentFromDOM(container);
+      if (!comment || !comment.text) return;
+      
+      comment.id = cmtId;
+      comment.replies = [];
+      
+      const isInReplyArea = el.closest('[class*="sc-1uamfby"], [class*="HtRNg"]') !== null;
+      
+      if (!isInReplyArea && !parentComment) {
+        parentComment = comment;
+        comments.push(comment);
+      } else if (parentComment) {
+        parentComment.replies.push(comment);
+      } else {
+        comments.push(comment);
+      }
+    });
   });
   
   if (comments.length === 0) {
@@ -123,44 +176,147 @@ function buildResult(articleId, comments) {
   };
 }
 
-function findCommentsInJsonData(data, depth) {
+function findCommentsInJsonData(data, depth, parentKey) {
   if (depth === undefined) depth = 0;
+  if (parentKey === undefined) parentKey = '';
   if (depth > 10 || !data || typeof data !== 'object') return [];
   
+  const replyKeyPattern = /reply|child|sub|nested/i;
+  const results = [];
+  const seenIds = new Set();
+  
   if (Array.isArray(data)) {
-    const results = [];
     for (const item of data) {
       if (item && typeof item === 'object' && (item.body || item.text || item.comment)) {
-        results.push({
+        const itemId = item.cmtId || item.commentId || item.id || item.cmt_id;
+        if (itemId && seenIds.has(itemId)) continue;
+        if (itemId) seenIds.add(itemId);
+        
+        const comment = {
+          id: itemId,
           userName: item.userName || item.user_name || item.name || '名無し',
           text: item.body || item.text || item.comment || '',
           date: item.date || item.createdAt || item.created_at || '',
           replyCount: item.replyCount || item.reply_count || 0,
+          replies: [],
           reactions: {
             empathy: item.empathy || item.empathyCount || 0,
             naruhodo: item.naruhodo || item.naruhodoCount || 0,
             hmm: item.hmm || item.hmmCount || 0
           }
-        });
+        };
+        
+        for (const key in item) {
+          if (item[key] && typeof item[key] === 'object' && replyKeyPattern.test(key)) {
+            const replies = findRepliesInJsonData(item[key], depth + 1);
+            for (const reply of replies) {
+              const replyId = reply.id;
+              if (replyId && seenIds.has(replyId)) continue;
+              if (replyId) seenIds.add(replyId);
+              comment.replies.push(reply);
+            }
+          }
+        }
+        
+        results.push(comment);
+      } else {
+        const childResults = findCommentsInJsonData(item, depth + 1, parentKey);
+        for (const child of childResults) {
+          const childId = child.id;
+          if (childId && seenIds.has(childId)) continue;
+          if (childId) seenIds.add(childId);
+          results.push(child);
+        }
       }
-      results.push.apply(results, findCommentsInJsonData(item, depth + 1));
     }
     return results;
   }
   
   for (const key in data) {
-    if (key === 'comments' || key === 'commentList' || key === 'items') {
-      const found = findCommentsInJsonData(data[key], depth + 1);
-      if (found.length > 0) return found;
+    const childData = data[key];
+    if (!childData || typeof childData !== 'object') continue;
+    
+    const childResults = findCommentsInJsonData(childData, depth + 1, key);
+    for (const child of childResults) {
+      const childId = child.id;
+      if (childId && seenIds.has(childId)) continue;
+      if (childId) seenIds.add(childId);
+      results.push(child);
     }
   }
   
-  for (const key in data) {
-    const found = findCommentsInJsonData(data[key], depth + 1);
-    if (found.length > 0) return found;
+  return results;
+}
+
+function findRepliesInJsonData(data, depth) {
+  if (depth === undefined) depth = 0;
+  if (depth > 10 || !data || typeof data !== 'object') return [];
+  
+  const results = [];
+  const seenIds = new Set();
+  
+  if (Array.isArray(data)) {
+    for (const item of data) {
+      if (item && typeof item === 'object' && (item.body || item.text || item.comment)) {
+        const itemId = item.cmtId || item.commentId || item.id || item.cmt_id;
+        if (itemId && seenIds.has(itemId)) continue;
+        if (itemId) seenIds.add(itemId);
+        
+        const reply = {
+          id: itemId,
+          userName: item.userName || item.user_name || item.name || '名無し',
+          text: item.body || item.text || item.comment || '',
+          date: item.date || item.createdAt || item.created_at || '',
+          replyCount: item.replyCount || item.reply_count || 0,
+          replies: [],
+          reactions: {
+            empathy: item.empathy || item.empathyCount || 0,
+            naruhodo: item.naruhodo || item.naruhodoCount || 0,
+            hmm: item.hmm || item.hmmCount || 0
+          }
+        };
+        
+        const replyKeyPattern = /reply|child|sub|nested/i;
+        for (const key in item) {
+          if (item[key] && typeof item[key] === 'object' && replyKeyPattern.test(key)) {
+            const childReplies = findRepliesInJsonData(item[key], depth + 1);
+            for (const childReply of childReplies) {
+              const childReplyId = childReply.id;
+              if (childReplyId && seenIds.has(childReplyId)) continue;
+              if (childReplyId) seenIds.add(childReplyId);
+              reply.replies.push(childReply);
+            }
+          }
+        }
+        
+        results.push(reply);
+      } else {
+        const childResults = findRepliesInJsonData(item, depth + 1);
+        for (const child of childResults) {
+          const childId = child.id;
+          if (childId && seenIds.has(childId)) continue;
+          if (childId) seenIds.add(childId);
+          results.push(child);
+        }
+      }
+    }
+    return results;
   }
   
-  return [];
+  for (const key in data) {
+    const childData = data[key];
+    if (!childData || typeof childData !== 'object') continue;
+    
+    const childResults = findRepliesInJsonData(childData, depth + 1);
+    for (const child of childResults) {
+      const childId = child.id;
+      if (childId && seenIds.has(childId)) continue;
+      if (childId) seenIds.add(childId);
+      results.push(child);
+    }
+  }
+  
+  return results;
 }
 
 function findCommentContainer(element) {
@@ -435,6 +591,30 @@ function extractArticleBody() {
     publishDate: publishDate,
     body: body
   };
+}
+
+function checkNextArticlePageExists() {
+  const currentUrl = window.location.href;
+  const currentMatch = currentUrl.match(/[?&]page=(\d+)/);
+  const currentPage = currentMatch ? parseInt(currentMatch[1]) : 1;
+  const baseUrl = currentUrl.replace(/[?&]page=\d+/, '').replace(/[?&]$/, '').replace(/\?$/, '');
+
+  const links = document.querySelectorAll('a[href]');
+  for (const link of links) {
+    const href = link.getAttribute('href');
+    if (!href) continue;
+    if (href.indexOf('/comments') !== -1) continue;
+
+    const match = href.match(/[?&]page=(\d+)/);
+    if (match) {
+      const pageNum = parseInt(match[1]);
+      if (pageNum === currentPage + 1) {
+        return { hasNext: true, nextPageUrl: baseUrl + (baseUrl.indexOf('?') !== -1 ? '&' : '?') + 'page=' + (currentPage + 1) };
+      }
+    }
+  }
+
+  return { hasNext: false, nextPageUrl: null };
 }
 
 function extractArticleUrlFromPickup() {

@@ -191,6 +191,38 @@ async function fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl
         articleData = bodyResult.body;
         currentArticleData = articleData;
       }
+      
+      let articlePageNum = 1;
+      const maxArticlePages = 20;
+      while (articlePageNum < maxArticlePages && !shouldStop) {
+        let nextInfo;
+        try {
+          nextInfo = await sendMessagePromise(tabId, { action: 'checkNextArticlePage' });
+        } catch (e) {
+          nextInfo = { hasNext: false };
+        }
+        
+        if (!nextInfo || !nextInfo.hasNext) break;
+        
+        const nextPageUrl = nextInfo.nextPageUrl;
+        await tabUpdatePromise(tabId, { url: nextPageUrl });
+        await waitForTabLoad(tabId);
+        await sleep(1000);
+        navigationCount++;
+        articlePageNum++;
+        
+        try {
+          await sendMessagePromise(tabId, { action: 'waitForArticleBody' });
+        } catch (e) {}
+        
+        try {
+          const pageResult = await sendMessagePromise(tabId, { action: 'getArticleBody' });
+          if (pageResult && pageResult.body && pageResult.body.body) {
+            articleData.body = articleData.body + '\n\n' + pageResult.body.body;
+            currentArticleData = articleData;
+          }
+        } catch (e) {}
+      }
     } catch (e) {
       await chrome.scripting.executeScript({
         target: { tabId },
@@ -358,12 +390,14 @@ function downloadComments(data, sendResponse) {
   content += `【コメント】\n`;
   content += `========================================\n\n`;
   
-  data.comments.forEach((comment, index) => {
-    content += `[${index + 1}] ${comment.userName || '名無し'}\n`;
-    content += `投稿日: ${comment.date || '不明'}\n`;
-    content += `${comment.text}\n`;
+  function formatComment(comment, index, depth) {
+    const prefix = depth > 0 ? '  '.repeat(depth) + '└ ' : '';
+    let content = '';
+    content += `[${index}] ${prefix}${comment.userName || '名無し'}\n`;
+    content += `${prefix}投稿日: ${comment.date || '不明'}\n`;
+    content += `${prefix}${comment.text}\n`;
     if (comment.replyCount > 0) {
-      content += `返信: ${comment.replyCount}件\n`;
+      content += `${prefix}返信: ${comment.replyCount}件\n`;
     }
     if (comment.reactions) {
       const reactions = [];
@@ -371,10 +405,24 @@ function downloadComments(data, sendResponse) {
       if (comment.reactions.naruhodo > 0) reactions.push(`なるほど: ${comment.reactions.naruhodo}`);
       if (comment.reactions.hmm > 0) reactions.push(`うーん: ${comment.reactions.hmm}`);
       if (reactions.length > 0) {
-        content += `リアクション: ${reactions.join(', ')}\n`;
+        content += `${prefix}リアクション: ${reactions.join(', ')}\n`;
       }
     }
     content += `\n`;
+    
+    if (comment.replies && comment.replies.length > 0) {
+      comment.replies.forEach((reply, replyIndex) => {
+        content += formatComment(reply, `${index}-${replyIndex + 1}`, depth + 1);
+      });
+    }
+    
+    return content;
+  }
+  
+  let commentIndex = 1;
+  data.comments.forEach((comment) => {
+    content += formatComment(comment, commentIndex, 0);
+    commentIndex++;
   });
   
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
