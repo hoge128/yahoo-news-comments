@@ -11,6 +11,29 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
   
+  if (request.action === 'extractTimelineComments') {
+    waitForTimelineComments().then((count) => {
+      const comments = extractTimelineComments();
+      sendResponse({ comments, count });
+    });
+    return true;
+  }
+  
+  if (request.action === 'scrollTimelineForMore') {
+    scrollTimelineForMore().then((newCount) => {
+      const comments = extractTimelineComments();
+      sendResponse({ comments, newCount });
+    });
+    return true;
+  }
+  
+  if (request.action === 'expandAllReplies') {
+    expandAllReplies().then((count) => {
+      sendResponse({ expandedCount: count });
+    });
+    return true;
+  }
+  
   if (request.action === 'checkNextPage') {
     const hasNext = checkNextPageExists();
     sendResponse({ hasNext });
@@ -627,4 +650,211 @@ function extractArticleUrlFromPickup() {
     }
   }
   return null;
+}
+
+function waitForTimelineComments() {
+  return new Promise((resolve) => {
+    const checkComments = () => {
+      const commentItems = document.querySelectorAll('div[class*="sc-15ry9ww-0"]');
+      if (commentItems.length > 0) {
+        return commentItems.length;
+      }
+      return 0;
+    };
+    
+    let count = checkComments();
+    if (count > 0) {
+      resolve(count);
+      return;
+    }
+    
+    let attempts = 0;
+    const maxAttempts = 30;
+    
+    const interval = setInterval(() => {
+      attempts++;
+      count = checkComments();
+      if (count > 0) {
+        clearInterval(interval);
+        resolve(count);
+        return;
+      }
+      if (attempts >= maxAttempts) {
+        clearInterval(interval);
+        resolve(0);
+      }
+    }, 500);
+  });
+}
+
+function scrollTimelineForMore() {
+  return new Promise((resolve) => {
+    const beforeCount = document.querySelectorAll('div[class*="sc-15ry9ww-0"]').length;
+    
+    // 最後のコメント要素を取得
+    const comments = document.querySelectorAll('div[class*="sc-15ry9ww-0"]');
+    const lastComment = comments[comments.length - 1];
+    
+    if (lastComment) {
+      // 最後の要素までスクロールして表示させる
+      lastComment.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+    
+    // さらにページ最下部へ
+    setTimeout(() => {
+      document.documentElement.scrollTop = document.documentElement.scrollHeight;
+      document.body.scrollTop = document.body.scrollHeight;
+      
+      // 最後の要素を再度表示させる
+      if (lastComment) {
+        setTimeout(() => {
+          lastComment.scrollIntoView({ block: 'end' });
+        }, 300);
+      }
+      
+      setTimeout(() => {
+        const afterCount = document.querySelectorAll('div[class*="sc-15ry9ww-0"]').length;
+        resolve(afterCount - beforeCount);
+      }, 2000);
+    }, 500);
+  });
+}
+
+function expandAllReplies() {
+  return new Promise(async (resolve) => {
+    let expandedCount = 0;
+    let hasMore = true;
+    let attempts = 0;
+    const maxAttempts = 50;
+    
+    while (hasMore && attempts < maxAttempts) {
+      attempts++;
+      
+      const moreButtons = Array.from(document.querySelectorAll('button')).filter(btn => {
+        const text = btn.textContent.trim();
+        return text.includes('もっと見る') || text.includes('返信をもっと見る');
+      });
+      
+      if (moreButtons.length === 0) {
+        hasMore = false;
+        break;
+      }
+      
+      for (const btn of moreButtons) {
+        try {
+          btn.click();
+          expandedCount++;
+          await new Promise(r => setTimeout(r, 300));
+        } catch (e) {
+        }
+      }
+      
+      await new Promise(r => setTimeout(r, 1000));
+    }
+    
+    resolve(expandedCount);
+  });
+}
+
+function extractTimelineComments() {
+  const comments = [];
+  const seenIds = new Set();
+  
+  const commentItems = document.querySelectorAll('div[class*="sc-15ry9ww-0"]');
+  
+  commentItems.forEach((div) => {
+    const userNameEl = div.querySelector('a[href*="/users/"]');
+    const userName = userNameEl ? userNameEl.textContent.trim() : '名無し';
+    
+    const timeEl = div.querySelector('time a, time');
+    const date = timeEl ? timeEl.textContent.trim() : '';
+    
+    let commentId = '';
+    const timeLink = div.querySelector('time a[href*="/comments/"]');
+    if (timeLink) {
+      const href = timeLink.getAttribute('href');
+      const match = href.match(/\/comments\/([a-f0-9-]+)/);
+      if (match) {
+        commentId = match[1];
+      }
+    }
+    
+    if (!commentId) {
+      const allLinks = div.querySelectorAll('a[href*="/comments/"]');
+      for (const link of allLinks) {
+        const href = link.getAttribute('href');
+        const match = href.match(/\/comments\/([a-f0-9-]+)/);
+        if (match) {
+          commentId = match[1];
+          break;
+        }
+      }
+    }
+    
+    if (commentId && seenIds.has(commentId)) return;
+    if (commentId) seenIds.add(commentId);
+    
+    const textEl = div.querySelector('p[class*="sc-6rb72h-2"]');
+    const text = textEl ? textEl.textContent.trim() : '';
+    
+    if (!text) return;
+    
+    let articleTitle = '';
+    let articleUrl = '';
+    
+    const articleCard = div.querySelector('article a[href*="/articles/"]');
+    if (articleCard) {
+      const href = articleCard.getAttribute('href');
+      if (href && href.match(/\/articles\/[a-f0-9]+/)) {
+        articleUrl = href.startsWith('http') ? href : 'https://news.yahoo.co.jp' + href;
+        const titleEl = articleCard.querySelector('p[class*="sc-1wqxfcw-0"]');
+        if (titleEl) {
+          articleTitle = titleEl.textContent.trim();
+        }
+      }
+    }
+    
+    if (!articleTitle || !articleUrl) {
+      const articleLink = div.querySelector('a[href*="/articles/"]');
+      if (articleLink) {
+        const href = articleLink.getAttribute('href');
+        if (href && href.match(/\/articles\/[a-f0-9]+/)) {
+          articleUrl = href.startsWith('http') ? href : 'https://news.yahoo.co.jp' + href;
+          if (!articleTitle) {
+            articleTitle = articleLink.textContent.trim();
+          }
+        }
+      }
+    }
+    
+    let empathyCount = 0;
+    let insightCount = 0;
+    let negativeCount = 0;
+    const fullText = div.textContent;
+    const empathyMatch = fullText.match(/共感\s*(\d+)/);
+    const insightMatch = fullText.match(/なるほど\s*(\d+)/);
+    const negativeMatch = fullText.match(/うーん\s*(\d+)/);
+    if (empathyMatch) empathyCount = parseInt(empathyMatch[1]);
+    if (insightMatch) insightCount = parseInt(insightMatch[1]);
+    if (negativeMatch) negativeCount = parseInt(negativeMatch[1]);
+    
+    let replyCount = 0;
+    const replyMatch = fullText.match(/返信\s*(\d+)\s*件/);
+    if (replyMatch) replyCount = parseInt(replyMatch[1]);
+    
+    comments.push({
+      id: commentId,
+      userName,
+      text,
+      date,
+      articleTitle,
+      articleUrl,
+      empathyCount,
+      insightCount,
+      negativeCount,
+      replyCount
+    });
+  });
+  
+  return comments;
 }

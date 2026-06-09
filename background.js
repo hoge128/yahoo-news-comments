@@ -83,6 +83,21 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       originalUrl = url;
       targetTabId = tab.id;
       
+      if (request.mode === 'timeline') {
+        const maxComments = request.maxComments || 30;
+        const timelineMatch = url.match(/https:\/\/news\.yahoo\.co\.jp\/comment-timeline(?:\?p=(.+))?/);
+        
+        if (!timelineMatch) {
+          isFetching = false;
+          sendResponse({ success: false, message: 'タイムラインページで実行してください' });
+          return;
+        }
+        
+        const keyword = timelineMatch[1] ? decodeURIComponent(timelineMatch[1]) : null;
+        fetchTimelineComments(tab.id, keyword, maxComments, sendResponse);
+        return;
+      }
+      
       if (!url || !url.match(/https:\/\/news\.yahoo\.co\.jp\/(articles\/[a-f0-9]+|pickup\/\d+)/)) {
         isFetching = false;
         sendResponse({ success: false, message: 'Yahoo!ニュースの記事ページで実行してください' });
@@ -105,6 +120,189 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 });
+
+async function fetchTimelineComments(tabId, keyword, maxComments, sendResponse) {
+  try {
+    let timelineUrl = 'https://news.yahoo.co.jp/comment-timeline';
+    if (keyword) {
+      timelineUrl += '?p=' + encodeURIComponent(keyword);
+    }
+    
+    const currentUrl = (await chrome.tabs.get(tabId)).url;
+    const isOnTimelinePage = currentUrl && currentUrl.startsWith('https://news.yahoo.co.jp/comment-timeline');
+    
+    if (!isOnTimelinePage) {
+      await tabUpdatePromise(tabId, { url: timelineUrl });
+      await waitForTabLoad(tabId);
+      await sleep(2000);
+      navigationCount++;
+    }
+    
+    let result;
+    try {
+      result = await sendMessagePromise(tabId, { action: 'extractTimelineComments' });
+    } catch (e) {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['content.js']
+      });
+      await sleep(1000);
+      
+      try {
+        result = await sendMessagePromise(tabId, { action: 'extractTimelineComments' });
+      } catch (e2) {
+        isFetching = false;
+        sendResponse({ success: false, message: 'タイムラインの読み込みに失敗しました: ' + e2.message });
+        return;
+      }
+    }
+    
+    if (!result || !result.comments || result.comments.length === 0) {
+      isFetching = false;
+      sendResponse({ success: false, message: 'タイムラインコメントが見つかりませんでした' });
+      return;
+    }
+    
+    let allComments = result.comments;
+    let scrollAttempts = 0;
+    const maxScrollAttempts = 100;
+    const maxNoNewCommentsAttempts = 5;
+    
+    while (allComments.length < maxComments && scrollAttempts < maxScrollAttempts && !shouldStop) {
+      await sleep(1500);
+      
+      let scrollResult;
+      try {
+        scrollResult = await sendMessagePromise(tabId, { action: 'scrollTimelineForMore' });
+      } catch (e) {
+        break;
+      }
+      
+      try {
+        await sendMessagePromise(tabId, { action: 'expandAllReplies' });
+        await sleep(800);
+      } catch (e) {
+      }
+      
+      const updatedResult = await sendMessagePromise(tabId, { action: 'extractTimelineComments' });
+      if (updatedResult && updatedResult.comments) {
+        const newCount = updatedResult.comments.length;
+        if (newCount > allComments.length) {
+          allComments = updatedResult.comments;
+          scrollAttempts = 0;
+        } else {
+          scrollAttempts++;
+          if (scrollAttempts >= maxNoNewCommentsAttempts) break;
+        }
+      } else {
+        scrollAttempts++;
+        if (scrollAttempts >= maxNoNewCommentsAttempts) break;
+      }
+      
+      if (allComments.length >= maxComments) break;
+    }
+    
+    if (!shouldStop) {
+      try {
+        await sendMessagePromise(tabId, { action: 'expandAllReplies' });
+        await sleep(1000);
+      } catch (e) {
+      }
+      
+      try {
+        const finalResult = await sendMessagePromise(tabId, { action: 'extractTimelineComments' });
+        if (finalResult && finalResult.comments) {
+          allComments = finalResult.comments;
+        }
+      } catch (e) {
+      }
+    }
+    
+    if (allComments.length > maxComments) {
+      allComments = allComments.slice(0, maxComments);
+    }
+    
+    downloadTimelineComments({
+      keyword: keyword || 'すべて',
+      comments: allComments,
+      totalFetched: allComments.length
+    }, sendResponse);
+    
+  } catch (err) {
+    isFetching = false;
+    sendResponse({ success: false, message: 'エラー: ' + err.message });
+  }
+}
+
+function downloadTimelineComments(data, sendResponse) {
+  const wasStopped = shouldStop;
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, -5);
+  const keywordSafe = data.keyword.replace(/[^a-zA-Z0-9\u3000-\u303F\u4E00-\u9FAF\u3040-\u309F\u30A0-\u30FF]/g, '_');
+  const filename = `yahoo_news_timeline_${keywordSafe}_${timestamp}.txt`;
+  
+  let content = `Yahoo!ニュース ヤフコメタイムライン 抽出結果\n`;
+  content += `========================================\n`;
+  content += `キーワード: ${data.keyword}\n`;
+  content += `取得日時: ${new Date().toLocaleString('ja-JP')}\n`;
+  content += `コメント件数: ${data.comments.length}件\n`;
+  if (wasStopped) {
+    content += `（停止ボタンにより途中終了）\n`;
+  }
+  content += `========================================\n\n`;
+  
+  content += `【タイムラインコメント】\n`;
+  content += `========================================\n\n`;
+  
+  data.comments.forEach((comment, index) => {
+    const num = index + 1;
+    
+    content += `[${num}] ${comment.userName || '名無し'}\n`;
+    content += `投稿日: ${comment.date || '不明'}\n`;
+    if (comment.articleTitle) {
+      content += `記事: ${comment.articleTitle}\n`;
+    }
+    if (comment.articleUrl) {
+      content += `記事URL: ${comment.articleUrl}\n`;
+    }
+    content += `共感: ${comment.empathyCount || 0}, なるほど: ${comment.insightCount || 0}, うーん: ${comment.negativeCount || 0}\n`;
+    if (comment.replyCount > 0) {
+      content += `返信数: ${comment.replyCount}件\n`;
+    }
+    content += `\n${comment.text}\n`;
+    content += `\n----------------------------------------\n\n`;
+  });
+  
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const reader = new FileReader();
+  reader.onload = async function() {
+    const message = wasStopped
+      ? `${data.comments.length}件のタイムラインコメントをダウンロードしました（停止）`
+      : `${data.comments.length}件のタイムラインコメントをダウンロードしました`;
+    
+    sendResponse({ success: true, message, filename });
+    
+    setTimeout(async () => {
+      chrome.downloads.download({
+        url: reader.result,
+        filename: filename
+      }, (downloadId) => {
+        if (chrome.runtime.lastError) {
+          console.error('Download failed:', chrome.runtime.lastError.message);
+        }
+      });
+      
+      isFetching = false;
+      shouldStop = false;
+      navigationCount = 0;
+      originalUrl = null;
+      currentComments = [];
+      currentArticleData = null;
+      currentArticleId = null;
+      currentBaseUrl = null;
+    }, 100);
+  };
+  reader.readAsDataURL(blob);
+}
 
 async function resolvePickupArticleUrl(tabId, pickupUrl, sendResponse) {
   try {

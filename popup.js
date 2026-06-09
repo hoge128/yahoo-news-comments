@@ -2,13 +2,31 @@ document.addEventListener('DOMContentLoaded', () => {
   const fetchButton = document.getElementById('fetchButton');
   const stopButton = document.getElementById('stopButton');
   const statusEl = document.getElementById('status');
+  const modeInfoEl = document.getElementById('modeInfo');
   const articleInfoEl = document.getElementById('articleInfo');
   const messageEl = document.getElementById('message');
+  const countSelector = document.getElementById('countSelector');
+  const commentCount = document.getElementById('commentCount');
+  
+  let isTimelineMode = false;
+  
+  // 保存された件数を復元
+  const savedCount = localStorage.getItem('commentCount');
+  if (savedCount) {
+    commentCount.value = savedCount;
+  }
+  
+  // 件数選択が変更されたら保存
+  commentCount.addEventListener('change', () => {
+    localStorage.setItem('commentCount', commentCount.value);
+  });
   
   checkCurrentTab();
   checkFetchingStatus();
   
   fetchButton.addEventListener('click', () => {
+    const maxComments = isTimelineMode ? parseInt(commentCount.value) : undefined;
+    
     fetchButton.disabled = true;
     fetchButton.innerHTML = '<span class="loading"></span>取得中...';
     stopButton.style.display = 'block';
@@ -16,9 +34,15 @@ document.addEventListener('DOMContentLoaded', () => {
     statusEl.className = 'status-value';
     hideMessage();
     
-    chrome.runtime.sendMessage({ action: 'startFetch' }, (response) => {
+    const message = { action: 'startFetch' };
+    if (isTimelineMode) {
+      message.mode = 'timeline';
+      message.maxComments = maxComments;
+    }
+    
+    chrome.runtime.sendMessage(message, (response) => {
       fetchButton.disabled = false;
-      fetchButton.innerHTML = 'コメントを取得してダウンロード';
+      fetchButton.innerHTML = isTimelineMode ? 'タイムラインコメントを取得してダウンロード' : 'コメントを取得してダウンロード';
       stopButton.style.display = 'none';
       
       if (chrome.runtime.lastError) {
@@ -78,6 +102,8 @@ document.addEventListener('DOMContentLoaded', () => {
   function checkCurrentTab() {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       if (!tabs[0]) {
+        modeInfoEl.textContent = 'エラー';
+        modeInfoEl.className = 'status-value error';
         articleInfoEl.textContent = 'タブが見つかりません';
         articleInfoEl.className = 'status-value error';
         fetchButton.disabled = true;
@@ -86,12 +112,49 @@ document.addEventListener('DOMContentLoaded', () => {
       
       const url = tabs[0].url;
       
-      if (!url || !url.match(/https:\/\/news\.yahoo\.co\.jp\/(articles\/[a-f0-9]+|pickup\/\d+)/)) {
+      if (!url) {
+        modeInfoEl.textContent = 'エラー';
+        modeInfoEl.className = 'status-value error';
+        articleInfoEl.textContent = 'URLを取得できません';
+        articleInfoEl.className = 'status-value error';
+        fetchButton.disabled = true;
+        return;
+      }
+      
+      const timelineMatch = url.match(/https:\/\/news\.yahoo\.co\.jp\/comment-timeline(?:\?p=(.+))?/);
+      
+      if (timelineMatch) {
+        isTimelineMode = true;
+        const keyword = timelineMatch[1] ? decodeURIComponent(timelineMatch[1]) : 'すべて';
+        
+        modeInfoEl.textContent = 'タイムライン';
+        modeInfoEl.className = 'status-value success';
+        articleInfoEl.textContent = keyword;
+        articleInfoEl.className = 'status-value';
+        
+        countSelector.classList.remove('hidden');
+        fetchButton.innerHTML = 'タイムラインコメントを取得してダウンロード';
+        
+        statusEl.textContent = 'タイムラインページ';
+        statusEl.className = 'status-value success';
+        return;
+      }
+      
+      isTimelineMode = false;
+      countSelector.classList.add('hidden');
+      fetchButton.innerHTML = 'コメントを取得してダウンロード';
+      
+      if (!url.match(/https:\/\/news\.yahoo\.co\.jp\/(articles\/[a-f0-9]+|pickup\/\d+)/)) {
+        modeInfoEl.textContent = '非対応';
+        modeInfoEl.className = 'status-value error';
         articleInfoEl.textContent = 'Yahoo!ニュース記事を開いてください';
         articleInfoEl.className = 'status-value error';
         fetchButton.disabled = true;
         return;
       }
+      
+      modeInfoEl.textContent = '記事コメント';
+      modeInfoEl.className = 'status-value';
       
       let articleId;
       const isPickup = url.match(/\/pickup\/(\d+)/);
