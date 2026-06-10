@@ -1,4 +1,7 @@
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  // 送信元検証: 同一拡張からのメッセージのみ処理する
+  if (sender.id !== chrome.runtime.id) return false;
+
   if (request.action === 'ping') {
     sendResponse({ success: true });
     return false;

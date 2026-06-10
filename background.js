@@ -77,6 +77,10 @@ async function navigateTab(tabId, updateProperties) {
 }
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  // 送信元検証: 同一拡張からのメッセージのみ処理する（sender.id === chrome.runtime.id）
+  // popup.js / content.js いずれも同一拡張IDなので通過する
+  if (sender.id !== chrome.runtime.id) return false;
+
   if (request.action === 'getStatus') {
     sendResponse({ isFetching });
     return false;
