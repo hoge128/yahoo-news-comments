@@ -26,13 +26,6 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return false;
   }
   
-  if (request.action === 'waitForArticleBody') {
-    waitForArticleBody().then((found) => {
-      sendResponse({ found });
-    });
-    return true;
-  }
-  
   if (request.action === 'getArticleBody') {
     const articleBody = extractArticleBody();
     sendResponse({ body: articleBody });
@@ -119,7 +112,9 @@ async function extractCommentsWithReplies(articleId) {
     try {
       btn.click();
       await new Promise(resolve => setTimeout(resolve, 300));
-    } catch (e) {}
+    } catch (e) {
+      console.warn('Failed to click reply button:', e.message);
+    }
   }
   
   if (buttonsToClick.length > 0) {
@@ -140,7 +135,9 @@ function extractCommentsData(articleId) {
       if (found.length > 0) {
         return buildResult(articleId, found);
       }
-    } catch (e) {}
+    } catch (e) {
+      console.warn('Failed to parse JSON script:', e.message);
+    }
   }
   
   const commentLis = document.querySelectorAll('li.sc-169yn8p-0, li[class*="iERLZJ"]');
@@ -234,7 +231,7 @@ function findCommentsInJsonData(data, depth, parentKey) {
         
         for (const key in item) {
           if (item[key] && typeof item[key] === 'object' && replyKeyPattern.test(key)) {
-            const replies = findRepliesInJsonData(item[key], depth + 1);
+            const replies = findCommentsInJsonData(item[key], depth + 1);
             for (const reply of replies) {
               const replyId = reply.id;
               if (replyId && seenIds.has(replyId)) continue;
@@ -274,80 +271,12 @@ function findCommentsInJsonData(data, depth, parentKey) {
   return results;
 }
 
-function findRepliesInJsonData(data, depth) {
-  if (depth === undefined) depth = 0;
-  if (depth > 10 || !data || typeof data !== 'object') return [];
-  
-  const results = [];
-  const seenIds = new Set();
-  
-  if (Array.isArray(data)) {
-    for (const item of data) {
-      if (item && typeof item === 'object' && (item.body || item.text || item.comment)) {
-        const itemId = item.cmtId || item.commentId || item.id || item.cmt_id;
-        if (itemId && seenIds.has(itemId)) continue;
-        if (itemId) seenIds.add(itemId);
-        
-        const reply = {
-          id: itemId,
-          userName: item.userName || item.user_name || item.name || '名無し',
-          text: item.body || item.text || item.comment || '',
-          date: item.date || item.createdAt || item.created_at || '',
-          replyCount: item.replyCount || item.reply_count || 0,
-          replies: [],
-          reactions: {
-            empathy: item.empathy || item.empathyCount || 0,
-            naruhodo: item.naruhodo || item.naruhodoCount || 0,
-            hmm: item.hmm || item.hmmCount || 0
-          }
-        };
-        
-        const replyKeyPattern = /reply|child|sub|nested/i;
-        for (const key in item) {
-          if (item[key] && typeof item[key] === 'object' && replyKeyPattern.test(key)) {
-            const childReplies = findRepliesInJsonData(item[key], depth + 1);
-            for (const childReply of childReplies) {
-              const childReplyId = childReply.id;
-              if (childReplyId && seenIds.has(childReplyId)) continue;
-              if (childReplyId) seenIds.add(childReplyId);
-              reply.replies.push(childReply);
-            }
-          }
-        }
-        
-        results.push(reply);
-      } else {
-        const childResults = findRepliesInJsonData(item, depth + 1);
-        for (const child of childResults) {
-          const childId = child.id;
-          if (childId && seenIds.has(childId)) continue;
-          if (childId) seenIds.add(childId);
-          results.push(child);
-        }
-      }
-    }
-    return results;
-  }
-  
-  for (const key in data) {
-    const childData = data[key];
-    if (!childData || typeof childData !== 'object') continue;
-    
-    const childResults = findRepliesInJsonData(childData, depth + 1);
-    for (const child of childResults) {
-      const childId = child.id;
-      if (childId && seenIds.has(childId)) continue;
-      if (childId) seenIds.add(childId);
-      results.push(child);
-    }
-  }
-  
-  return results;
-}
+
 
 function findCommentContainer(element) {
   let current = element;
   let maxDepth = 10;
+  let fallback = null;
   
   while (current && maxDepth > 0) {
     if (current.children && current.children.length > 2) {
@@ -359,12 +288,13 @@ function findCommentContainer(element) {
         }
       }
       if (hasParagraph) return current;
+      if (!fallback) fallback = current;
     }
     current = current.parentElement;
     maxDepth--;
   }
   
-  return element.parentElement;
+  return fallback || element.parentElement || element;
 }
 
 function extractCommentFromDOM(container) {
@@ -477,51 +407,6 @@ function extractCommentsFallback() {
   }
   
   return comments;
-}
-
-function waitForArticleBody() {
-  return new Promise((resolve) => {
-    const bodySelectors = [
-      '[class*="article_body"]',
-      '[class*="newsBody"]',
-      '[class*="articleBody"]',
-      '.yahoo-article-body',
-      '[class*="ArticleBody"]',
-      '[class*="article-body"]',
-      'article'
-    ];
-    
-    const checkBody = () => {
-      for (const sel of bodySelectors) {
-        const el = document.querySelector(sel);
-        if (el && el.textContent.trim().length > 50) {
-          return true;
-        }
-      }
-      return false;
-    };
-    
-    if (checkBody()) {
-      resolve(true);
-      return;
-    }
-    
-    let attempts = 0;
-    const maxAttempts = 10;
-    
-    const interval = setInterval(() => {
-      attempts++;
-      if (checkBody()) {
-        clearInterval(interval);
-        resolve(true);
-        return;
-      }
-      if (attempts >= maxAttempts) {
-        clearInterval(interval);
-        resolve(false);
-      }
-    }, 300);
-  });
 }
 
 function extractArticleBody() {
@@ -727,7 +612,8 @@ function expandAllReplies() {
     let expandedCount = 0;
     let hasMore = true;
     let attempts = 0;
-    const maxAttempts = 50;
+    const maxAttempts = 30;
+    const batchSize = 5;
     
     while (hasMore && attempts < maxAttempts) {
       attempts++;
@@ -742,16 +628,18 @@ function expandAllReplies() {
         break;
       }
       
-      for (const btn of moreButtons) {
+      const batch = moreButtons.slice(0, batchSize);
+      for (const btn of batch) {
         try {
           btn.click();
           expandedCount++;
-          await new Promise(r => setTimeout(r, 300));
+          await new Promise(r => setTimeout(r, 200));
         } catch (e) {
+          console.warn('Failed to expand reply:', e.message);
         }
       }
       
-      await new Promise(r => setTimeout(r, 1000));
+      await new Promise(r => setTimeout(r, 1500));
     }
     
     resolve(expandedCount);

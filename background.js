@@ -44,7 +44,9 @@ async function ensureContentScriptInjected(tabId) {
       files: ['content.js']
     });
     await sleep(300);
-  } catch (e) {}
+  } catch (e) {
+    console.warn('Content script injection failed:', e.message);
+  }
 }
 
 async function sendMessageWithInjection(tabId, message) {
@@ -214,6 +216,7 @@ async function fetchTimelineComments(tabId, keyword, maxComments, sendResponse) 
         await sendMessagePromise(tabId, { action: 'expandAllReplies' }, 30000);
         await sleep(800);
       } catch (e) {
+        console.warn('expandAllReplies failed (scroll loop):', e.message);
       }
       
       const updatedResult = await sendMessagePromise(tabId, { action: 'extractTimelineComments' }, 30000);
@@ -239,6 +242,7 @@ async function fetchTimelineComments(tabId, keyword, maxComments, sendResponse) 
         await sendMessagePromise(tabId, { action: 'expandAllReplies' }, 30000);
         await sleep(1000);
       } catch (e) {
+        console.warn('expandAllReplies failed (final):', e.message);
       }
       
       try {
@@ -247,6 +251,7 @@ async function fetchTimelineComments(tabId, keyword, maxComments, sendResponse) 
           allComments = finalResult.comments;
         }
       } catch (e) {
+        console.warn('extractTimelineComments failed (final):', e.message);
       }
     }
     
@@ -353,7 +358,9 @@ async function resolvePickupArticleUrl(tabId, pickupUrl, sendResponse) {
       if (result && result.articleUrl) {
         articleUrl = result.articleUrl;
       }
-    } catch (e) {}
+    } catch (e) {
+      console.warn('Failed to get article URL from pickup:', e.message);
+    }
     
     if (!articleUrl) {
       isFetching = false;
@@ -397,10 +404,6 @@ async function fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl
     }
     
     try {
-      try {
-        await sendMessagePromise(tabId, { action: 'waitForArticleBody' });
-      } catch (e) {}
-      
       const bodyResult = await sendMessagePromise(tabId, { action: 'getArticleBody' });
       if (bodyResult && bodyResult.body) {
         articleData = bodyResult.body;
@@ -426,16 +429,14 @@ async function fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl
         articlePageNum++;
         
         try {
-          await sendMessagePromise(tabId, { action: 'waitForArticleBody' });
-        } catch (e) {}
-        
-        try {
           const pageResult = await sendMessagePromise(tabId, { action: 'getArticleBody' });
           if (pageResult && pageResult.body && pageResult.body.body) {
             articleData.body = articleData.body + '\n\n' + pageResult.body.body;
             currentArticleData = articleData;
           }
-        } catch (e) {}
+        } catch (e) {
+          console.warn('getArticleBody failed (article page):', e.message);
+        }
       }
     } catch (e) {
       await chrome.scripting.executeScript({
@@ -445,16 +446,14 @@ async function fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl
       await sleep(500);
       
       try {
-        await sendMessagePromise(tabId, { action: 'waitForArticleBody' });
-      } catch (e) {}
-      
-      try {
         const bodyResult = await sendMessagePromise(tabId, { action: 'getArticleBody' });
         if (bodyResult && bodyResult.body) {
           articleData = bodyResult.body;
           currentArticleData = articleData;
         }
-      } catch (e2) {}
+      } catch (e2) {
+        console.warn('getArticleBody failed (retry):', e2.message);
+      }
     }
   } catch (e) {
     isFetching = false;
@@ -464,39 +463,9 @@ async function fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl
 }
 
 async function fetchAllPages(tabId, articleId, baseUrl, pageNum, allComments, articleData, sendResponse) {
-  if (shouldStop) {
-    downloadComments({
-      articleId,
-      articleUrl: baseUrl.replace('/comments', ''),
-      articleData: currentArticleData || articleData,
-      comments: currentComments
-    }, sendResponse);
-    return;
-  }
+  let currentPage = pageNum;
   
-  const pageUrl = pageNum === 1 ? baseUrl : baseUrl + '?page=' + pageNum;
-  
-  try {
-    await navigateTab(tabId, { url: pageUrl });
-    await sleep(1500);
-    navigationCount++;
-    await ensureContentScriptInjected(tabId);
-    
-    let result;
-    try {
-      result = await sendMessagePromise(tabId, { 
-        action: 'extractCommentsFromPage', 
-        articleId 
-      });
-    } catch (e) {
-      result = null;
-    }
-    
-    if (result && result.comments) {
-      allComments = allComments.concat(result.comments);
-      currentComments = allComments;
-    }
-    
+  while (true) {
     if (shouldStop) {
       downloadComments({
         articleId,
@@ -507,16 +476,28 @@ async function fetchAllPages(tabId, articleId, baseUrl, pageNum, allComments, ar
       return;
     }
     
-    let hasNext = false;
-    try {
-      const checkResult = await sendMessagePromise(tabId, { action: 'checkNextPage' });
-      hasNext = checkResult && checkResult.hasNext;
-    } catch (e) {
-      hasNext = false;
-    }
+    const pageUrl = currentPage === 1 ? baseUrl : baseUrl + '?page=' + currentPage;
     
-    if (hasNext && pageNum < 100) {
-      await sleep(800);
+    try {
+      await navigateTab(tabId, { url: pageUrl });
+      await sleep(1500);
+      navigationCount++;
+      await ensureContentScriptInjected(tabId);
+      
+      let result;
+      try {
+        result = await sendMessagePromise(tabId, { 
+          action: 'extractCommentsFromPage', 
+          articleId 
+        });
+      } catch (e) {
+        result = null;
+      }
+      
+      if (result && result.comments) {
+        allComments = allComments.concat(result.comments);
+        currentComments = allComments;
+      }
       
       if (shouldStop) {
         downloadComments({
@@ -528,32 +509,49 @@ async function fetchAllPages(tabId, articleId, baseUrl, pageNum, allComments, ar
         return;
       }
       
-      await fetchAllPages(tabId, articleId, baseUrl, pageNum + 1, allComments, articleData, sendResponse);
-    } else {
-      if (allComments.length > 0) {
-        if (!articleData.title) {
-          try {
-            const titleResult = await sendMessagePromise(tabId, { action: 'getArticleTitle' });
-            if (titleResult && titleResult.title) {
-              articleData.title = titleResult.title;
-            }
-          } catch (e) {}
+      let hasNext = false;
+      try {
+        const checkResult = await sendMessagePromise(tabId, { action: 'checkNextPage' });
+        hasNext = checkResult && checkResult.hasNext;
+      } catch (e) {
+        hasNext = false;
+      }
+      
+      if (hasNext && currentPage < 100) {
+        await sleep(800);
+        currentPage++;
+        continue;
+      }
+      
+      break;
+    } catch (err) {
+      isFetching = false;
+      sendResponse({ success: false, message: 'エラー: ' + err.message });
+      return;
+    }
+  }
+  
+  if (allComments.length > 0) {
+    if (!articleData.title) {
+      try {
+        const titleResult = await sendMessagePromise(tabId, { action: 'getArticleTitle' });
+        if (titleResult && titleResult.title) {
+          articleData.title = titleResult.title;
         }
-        
-        downloadComments({
-          articleId,
-          articleUrl: baseUrl.replace('/comments', ''),
-          articleData: articleData,
-          comments: allComments
-        }, sendResponse);
-      } else {
-        isFetching = false;
-        sendResponse({ success: false, message: 'コメントが見つかりませんでした' });
+      } catch (e) {
+        console.warn('getArticleTitle failed:', e.message);
       }
     }
-  } catch (err) {
+    
+    downloadComments({
+      articleId,
+      articleUrl: baseUrl.replace('/comments', ''),
+      articleData: articleData,
+      comments: allComments
+    }, sendResponse);
+  } else {
     isFetching = false;
-    sendResponse({ success: false, message: 'エラー: ' + err.message });
+    sendResponse({ success: false, message: 'コメントが見つかりませんでした' });
   }
 }
 
@@ -595,12 +593,12 @@ function downloadComments(data, sendResponse) {
   
   function formatComment(comment, index, depth) {
     const prefix = depth > 0 ? '  '.repeat(depth) + '└ ' : '';
-    let content = '';
-    content += `[${index}] ${prefix}${comment.userName || '名無し'}\n`;
-    content += `${prefix}投稿日: ${comment.date || '不明'}\n`;
-    content += `${prefix}${comment.text}\n`;
+    let output = '';
+    output += `[${index}] ${prefix}${comment.userName || '名無し'}\n`;
+    output += `${prefix}投稿日: ${comment.date || '不明'}\n`;
+    output += `${prefix}${comment.text}\n`;
     if (comment.replyCount > 0) {
-      content += `${prefix}返信: ${comment.replyCount}件\n`;
+      output += `${prefix}返信: ${comment.replyCount}件\n`;
     }
     if (comment.reactions) {
       const reactions = [];
@@ -608,18 +606,18 @@ function downloadComments(data, sendResponse) {
       if (comment.reactions.naruhodo > 0) reactions.push(`なるほど: ${comment.reactions.naruhodo}`);
       if (comment.reactions.hmm > 0) reactions.push(`うーん: ${comment.reactions.hmm}`);
       if (reactions.length > 0) {
-        content += `${prefix}リアクション: ${reactions.join(', ')}\n`;
+        output += `${prefix}リアクション: ${reactions.join(', ')}\n`;
       }
     }
-    content += `\n`;
+    output += `\n`;
     
     if (comment.replies && comment.replies.length > 0) {
       comment.replies.forEach((reply, replyIndex) => {
-        content += formatComment(reply, `${index}-${replyIndex + 1}`, depth + 1);
+        output += formatComment(reply, `${index}-${replyIndex + 1}`, depth + 1);
       });
     }
     
-    return content;
+    return output;
   }
   
   let commentIndex = 1;
