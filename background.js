@@ -12,16 +12,49 @@ function sleep(ms) {
   return new Promise(function(resolve) { setTimeout(resolve, ms); });
 }
 
-function sendMessagePromise(tabId, message) {
+function sendMessagePromise(tabId, message, timeoutMs) {
+  if (timeoutMs === undefined) timeoutMs = 60000;
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const timeoutId = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error('Message timeout'));
+      }
+    }, timeoutMs);
+
     chrome.tabs.sendMessage(tabId, message, (response) => {
-      if (chrome.runtime.lastError) {
-        reject(new Error(chrome.runtime.lastError.message));
-      } else {
-        resolve(response);
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeoutId);
+        if (chrome.runtime.lastError) {
+          reject(new Error(chrome.runtime.lastError.message));
+        } else {
+          resolve(response);
+        }
       }
     });
   });
+}
+
+async function ensureContentScriptInjected(tabId) {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['content.js']
+    });
+    await sleep(300);
+  } catch (e) {}
+}
+
+async function sendMessageWithInjection(tabId, message) {
+  try {
+    return await sendMessagePromise(tabId, message);
+  } catch (e) {
+    // 注入してリトライ
+    await ensureContentScriptInjected(tabId);
+    return await sendMessagePromise(tabId, message);
+  }
 }
 
 function tabUpdatePromise(tabId, updateProperties) {
@@ -136,25 +169,20 @@ async function fetchTimelineComments(tabId, keyword, maxComments, sendResponse) 
       await waitForTabLoad(tabId);
       await sleep(2000);
       navigationCount++;
+      
+      await ensureContentScriptInjected(tabId);
     }
+    
+    // タイムラインでは必ず最初に注入
+    await ensureContentScriptInjected(tabId);
     
     let result;
     try {
-      result = await sendMessagePromise(tabId, { action: 'extractTimelineComments' });
+      result = await sendMessagePromise(tabId, { action: 'extractTimelineComments' }, 30000);
     } catch (e) {
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        files: ['content.js']
-      });
-      await sleep(1000);
-      
-      try {
-        result = await sendMessagePromise(tabId, { action: 'extractTimelineComments' });
-      } catch (e2) {
-        isFetching = false;
-        sendResponse({ success: false, message: 'タイムラインの読み込みに失敗しました: ' + e2.message });
-        return;
-      }
+      isFetching = false;
+      sendResponse({ success: false, message: 'タイムラインの読み込みに失敗しました: ' + e.message });
+      return;
     }
     
     if (!result || !result.comments || result.comments.length === 0) {
@@ -173,18 +201,18 @@ async function fetchTimelineComments(tabId, keyword, maxComments, sendResponse) 
       
       let scrollResult;
       try {
-        scrollResult = await sendMessagePromise(tabId, { action: 'scrollTimelineForMore' });
+        scrollResult = await sendMessagePromise(tabId, { action: 'scrollTimelineForMore' }, 30000);
       } catch (e) {
         break;
       }
       
       try {
-        await sendMessagePromise(tabId, { action: 'expandAllReplies' });
+        await sendMessagePromise(tabId, { action: 'expandAllReplies' }, 30000);
         await sleep(800);
       } catch (e) {
       }
       
-      const updatedResult = await sendMessagePromise(tabId, { action: 'extractTimelineComments' });
+      const updatedResult = await sendMessagePromise(tabId, { action: 'extractTimelineComments' }, 30000);
       if (updatedResult && updatedResult.comments) {
         const newCount = updatedResult.comments.length;
         if (newCount > allComments.length) {
@@ -204,13 +232,13 @@ async function fetchTimelineComments(tabId, keyword, maxComments, sendResponse) 
     
     if (!shouldStop) {
       try {
-        await sendMessagePromise(tabId, { action: 'expandAllReplies' });
+        await sendMessagePromise(tabId, { action: 'expandAllReplies' }, 30000);
         await sleep(1000);
       } catch (e) {
       }
       
       try {
-        const finalResult = await sendMessagePromise(tabId, { action: 'extractTimelineComments' });
+        const finalResult = await sendMessagePromise(tabId, { action: 'extractTimelineComments' }, 30000);
         if (finalResult && finalResult.comments) {
           allComments = finalResult.comments;
         }
@@ -322,20 +350,7 @@ async function resolvePickupArticleUrl(tabId, pickupUrl, sendResponse) {
       if (result && result.articleUrl) {
         articleUrl = result.articleUrl;
       }
-    } catch (e) {
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        files: ['content.js']
-      });
-      await sleep(500);
-      
-      try {
-        const result = await sendMessagePromise(tabId, { action: 'getArticleUrlFromPickup' });
-        if (result && result.articleUrl) {
-          articleUrl = result.articleUrl;
-        }
-      } catch (e2) {}
-    }
+    } catch (e) {}
     
     if (!articleUrl) {
       isFetching = false;
@@ -461,8 +476,9 @@ async function fetchAllPages(tabId, articleId, baseUrl, pageNum, allComments, ar
   try {
     await tabUpdatePromise(tabId, { url: pageUrl });
     await waitForTabLoad(tabId);
-    await sleep(1000);
+    await sleep(1500);
     navigationCount++;
+    await ensureContentScriptInjected(tabId);
     
     let result;
     try {
@@ -471,20 +487,7 @@ async function fetchAllPages(tabId, articleId, baseUrl, pageNum, allComments, ar
         articleId 
       });
     } catch (e) {
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        files: ['content.js']
-      });
-      await sleep(500);
-      
-      try {
-        result = await sendMessagePromise(tabId, { 
-          action: 'extractCommentsFromPage', 
-          articleId 
-        });
-      } catch (e2) {
-        result = null;
-      }
+      result = null;
     }
     
     if (result && result.comments) {

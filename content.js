@@ -11,29 +11,6 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
   
-  if (request.action === 'extractTimelineComments') {
-    waitForTimelineComments().then((count) => {
-      const comments = extractTimelineComments();
-      sendResponse({ comments, count });
-    });
-    return true;
-  }
-  
-  if (request.action === 'scrollTimelineForMore') {
-    scrollTimelineForMore().then((newCount) => {
-      const comments = extractTimelineComments();
-      sendResponse({ comments, newCount });
-    });
-    return true;
-  }
-  
-  if (request.action === 'expandAllReplies') {
-    expandAllReplies().then((count) => {
-      sendResponse({ expandedCount: count });
-    });
-    return true;
-  }
-  
   if (request.action === 'checkNextPage') {
     const hasNext = checkNextPageExists();
     sendResponse({ hasNext });
@@ -69,6 +46,29 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     const articleUrl = extractArticleUrlFromPickup();
     sendResponse({ articleUrl });
     return false;
+  }
+  
+  if (request.action === 'extractTimelineComments') {
+    waitForTimelineComments().then((count) => {
+      const comments = extractTimelineComments();
+      sendResponse({ comments, count });
+    });
+    return true;
+  }
+  
+  if (request.action === 'scrollTimelineForMore') {
+    scrollTimelineForMore().then((newCount) => {
+      const comments = extractTimelineComments();
+      sendResponse({ comments, newCount });
+    });
+    return true;
+  }
+  
+  if (request.action === 'expandAllReplies') {
+    expandAllReplies().then((count) => {
+      sendResponse({ expandedCount: count });
+    });
+    return true;
   }
 });
 
@@ -370,7 +370,7 @@ function extractCommentFromDOM(container) {
   
   for (let i = 0; i < paragraphs.length; i++) {
     const text = paragraphs[i].textContent.trim();
-    if (text.length > 10 &&
+    if (text.length > 0 &&
         text.indexOf('このユーザーのコメントを非表示にする') === -1 &&
         text.indexOf('このコメントを削除') === -1) {
       commentText = text;
@@ -384,7 +384,7 @@ function extractCommentFromDOM(container) {
     
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      if (line.length > 20 &&
+      if (line.length > 0 &&
           line.indexOf('このユーザーのコメントを非表示にする') === -1 &&
           line.indexOf('このコメントを削除') === -1 &&
           line.indexOf('ログインして') === -1 &&
@@ -451,7 +451,7 @@ function extractCommentsFallback() {
       let text = '';
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
-        if (line.length > 10 &&
+        if (line.length > 0 &&
             line.indexOf('このユーザーのコメントを非表示にする') === -1 &&
             line.indexOf('今後このユーザーのコメントは表示されなくなります') === -1 &&
             line.indexOf('このコメントを削除') === -1 &&
@@ -651,7 +651,6 @@ function extractArticleUrlFromPickup() {
   }
   return null;
 }
-
 function waitForTimelineComments() {
   return new Promise((resolve) => {
     const checkComments = () => {
