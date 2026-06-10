@@ -57,14 +57,9 @@ async function sendMessageWithInjection(tabId, message) {
   }
 }
 
-function tabUpdatePromise(tabId, updateProperties) {
-  return new Promise((resolve) => {
-    chrome.tabs.update(tabId, updateProperties, () => resolve());
-  });
-}
-
-function waitForTabLoad(tabId) {
-  return new Promise((resolve) => {
+async function navigateTab(tabId, updateProperties) {
+  // リスナーを先に登録してからナビゲーション開始（レースコンディション防止）
+  const loadPromise = new Promise((resolve) => {
     const onUpdated = (updatedTabId, changeInfo) => {
       if (updatedTabId === tabId && changeInfo.status === 'complete') {
         chrome.tabs.onUpdated.removeListener(onUpdated);
@@ -73,6 +68,12 @@ function waitForTabLoad(tabId) {
     };
     chrome.tabs.onUpdated.addListener(onUpdated);
   });
+
+  await new Promise((resolve) => {
+    chrome.tabs.update(tabId, updateProperties, () => resolve());
+  });
+
+  await loadPromise;
 }
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
@@ -165,8 +166,7 @@ async function fetchTimelineComments(tabId, keyword, maxComments, sendResponse) 
     const isOnTimelinePage = currentUrl && currentUrl.startsWith('https://news.yahoo.co.jp/comment-timeline');
     
     if (!isOnTimelinePage) {
-      await tabUpdatePromise(tabId, { url: timelineUrl });
-      await waitForTabLoad(tabId);
+      await navigateTab(tabId, { url: timelineUrl });
       await sleep(2000);
       navigationCount++;
       
@@ -338,8 +338,7 @@ async function resolvePickupArticleUrl(tabId, pickupUrl, sendResponse) {
     const isOnPickupPage = currentUrl === pickupUrl || currentUrl.startsWith(pickupUrl + '?');
     
     if (!isOnPickupPage) {
-      await tabUpdatePromise(tabId, { url: pickupUrl });
-      await waitForTabLoad(tabId);
+      await navigateTab(tabId, { url: pickupUrl });
       await sleep(1000);
       navigationCount++;
     }
@@ -378,8 +377,7 @@ async function fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl
     const isOnArticlePage = currentUrl === articleUrl || currentUrl.startsWith(articleUrl + '?');
     
     if (!isOnArticlePage) {
-      await tabUpdatePromise(tabId, { url: articleUrl });
-      await waitForTabLoad(tabId);
+      await navigateTab(tabId, { url: articleUrl });
       await sleep(1000);
       navigationCount++;
     }
@@ -418,8 +416,7 @@ async function fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl
         if (!nextInfo || !nextInfo.hasNext) break;
         
         const nextPageUrl = nextInfo.nextPageUrl;
-        await tabUpdatePromise(tabId, { url: nextPageUrl });
-        await waitForTabLoad(tabId);
+        await navigateTab(tabId, { url: nextPageUrl });
         await sleep(1000);
         navigationCount++;
         articlePageNum++;
@@ -455,8 +452,10 @@ async function fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl
         }
       } catch (e2) {}
     }
-  } catch (e) {}
-  
+  } catch (e) {
+    isFetching = false;
+  }
+
   fetchAllPages(tabId, articleId, commentsUrl, 1, [], articleData, sendResponse);
 }
 
@@ -474,8 +473,7 @@ async function fetchAllPages(tabId, articleId, baseUrl, pageNum, allComments, ar
   const pageUrl = pageNum === 1 ? baseUrl : baseUrl + '?page=' + pageNum;
   
   try {
-    await tabUpdatePromise(tabId, { url: pageUrl });
-    await waitForTabLoad(tabId);
+    await navigateTab(tabId, { url: pageUrl });
     await sleep(1500);
     navigationCount++;
     await ensureContentScriptInjected(tabId);
