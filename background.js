@@ -712,7 +712,8 @@ async function fetchAllPages(tabId, articleId, baseUrl, pageNum, allComments, ar
     }
   }
   
-  if (allComments.length > 0) {
+  const hasContent = allComments.length > 0 || articleData.title || articleData.body;
+  if (hasContent) {
     if (!articleData.title) {
       try {
         const titleResult = await sendMessagePromise(tabId, { action: 'getArticleTitle' });
