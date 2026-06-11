@@ -392,6 +392,10 @@ function downloadTimelineComments(data, sendResponse) {
       cleanupState();
     }, 100);
   };
+  reader.onerror = function() {
+    cleanupState();
+    sendResponse({ success: false, message: 'ファイルの作成に失敗しました' });
+  };
   reader.readAsDataURL(blob);
 }
 
@@ -767,6 +771,10 @@ function downloadComments(data, sendResponse) {
       
       cleanupState();
     }, 100);
+  };
+  reader.onerror = function() {
+    cleanupState();
+    sendResponse({ success: false, message: 'ファイルの作成に失敗しました' });
   };
   reader.readAsDataURL(blob);
 }
