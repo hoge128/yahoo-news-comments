@@ -4,12 +4,59 @@ let originalUrl = null;
 let navigationCount = 0;
 let currentArticleData = null;
 let currentComments = [];
-let currentArticleId = null;
-let currentBaseUrl = null;
 let targetTabId = null;
 
 function sleep(ms) {
   return new Promise(function(resolve) { setTimeout(resolve, ms); });
+}
+
+let keepAliveTimer = null;
+
+function startKeepAlive() {
+  stopKeepAlive();
+  keepAliveTimer = setInterval(() => {
+    if (isFetching) {
+      chrome.runtime.getPlatformInfo(() => {});
+    } else {
+      stopKeepAlive();
+    }
+  }, 25000);
+}
+
+function stopKeepAlive() {
+  if (keepAliveTimer !== null) {
+    clearInterval(keepAliveTimer);
+    keepAliveTimer = null;
+  }
+}
+
+async function saveFetchState() {
+  try {
+    await chrome.storage.session.set({
+      fetchState: {
+        isFetching,
+        shouldStop,
+        originalUrl,
+        navigationCount,
+        targetTabId
+      }
+    });
+  } catch (e) { /* storage unavailable */ }
+}
+
+function clearFetchState() {
+  chrome.storage.session.remove('fetchState').catch(() => {});
+}
+
+function cleanupState() {
+  isFetching = false;
+  shouldStop = false;
+  navigationCount = 0;
+  originalUrl = null;
+  currentComments = [];
+  currentArticleData = null;
+  stopKeepAlive();
+  clearFetchState();
 }
 
 function sendMessagePromise(tabId, message, timeoutMs) {
@@ -49,26 +96,27 @@ async function ensureContentScriptInjected(tabId) {
   }
 }
 
-async function sendMessageWithInjection(tabId, message) {
-  try {
-    return await sendMessagePromise(tabId, message);
-  } catch (e) {
-    // 注入してリトライ
-    await ensureContentScriptInjected(tabId);
-    return await sendMessagePromise(tabId, message);
-  }
-}
-
 async function navigateTab(tabId, updateProperties) {
-  // リスナーを先に登録してからナビゲーション開始（レースコンディション防止）
   const loadPromise = new Promise((resolve) => {
+    let resolved = false;
     const onUpdated = (updatedTabId, changeInfo) => {
       if (updatedTabId === tabId && changeInfo.status === 'complete') {
-        chrome.tabs.onUpdated.removeListener(onUpdated);
-        resolve();
+        if (!resolved) {
+          resolved = true;
+          chrome.tabs.onUpdated.removeListener(onUpdated);
+          resolve();
+        }
       }
     };
     chrome.tabs.onUpdated.addListener(onUpdated);
+    
+    setTimeout(() => {
+      if (!resolved) {
+        resolved = true;
+        chrome.tabs.onUpdated.removeListener(onUpdated);
+        resolve();
+      }
+    }, 30000);
   });
 
   await new Promise((resolve) => {
@@ -108,12 +156,12 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     navigationCount = 0;
     currentComments = [];
     currentArticleData = null;
-    currentArticleId = null;
-    currentBaseUrl = null;
+    startKeepAlive();
+    saveFetchState();
     
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       if (!tabs[0]) {
-        isFetching = false;
+        cleanupState();
         sendResponse({ success: false, message: 'タブが見つかりません' });
         return;
       }
@@ -128,7 +176,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         const timelineMatch = url.match(/https:\/\/news\.yahoo\.co\.jp\/comment-timeline(?:\?p=(.+))?/);
         
         if (!timelineMatch) {
-          isFetching = false;
+          cleanupState();
           sendResponse({ success: false, message: 'タイムラインページで実行してください' });
           return;
         }
@@ -139,7 +187,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       }
       
       if (!url || !url.match(/https:\/\/news\.yahoo\.co\.jp\/(expert\/)?articles\/[a-f0-9]+|pickup\/\d+/)) {
-        isFetching = false;
+        cleanupState();
         sendResponse({ success: false, message: 'Yahoo!ニュースの記事ページで実行してください' });
         return;
       }
@@ -191,13 +239,13 @@ async function fetchTimelineComments(tabId, keyword, maxComments, sendResponse) 
     try {
       result = await sendMessagePromise(tabId, { action: 'extractTimelineComments' }, 30000);
     } catch (e) {
-      isFetching = false;
+      cleanupState();
       sendResponse({ success: false, message: 'タイムラインの読み込みに失敗しました: ' + e.message });
       return;
     }
     
     if (!result || !result.comments || result.comments.length === 0) {
-      isFetching = false;
+      cleanupState();
       sendResponse({ success: false, message: 'タイムラインコメントが見つかりませんでした' });
       return;
     }
@@ -271,7 +319,7 @@ async function fetchTimelineComments(tabId, keyword, maxComments, sendResponse) 
     }, sendResponse);
     
   } catch (err) {
-    isFetching = false;
+    cleanupState();
     sendResponse({ success: false, message: 'エラー: ' + err.message });
   }
 }
@@ -322,35 +370,26 @@ function downloadTimelineComments(data, sendResponse) {
   });
   
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-  const reader = new FileReader();
-  reader.onload = async function() {
-    const message = wasStopped
-      ? `${data.comments.length}件のタイムラインコメントをダウンロードしました（停止）`
-      : `${data.comments.length}件のタイムラインコメントをダウンロードしました`;
+  const blobUrl = URL.createObjectURL(blob);
+  const message = wasStopped
+    ? `${data.comments.length}件のタイムラインコメントをダウンロードしました（停止）`
+    : `${data.comments.length}件のタイムラインコメントをダウンロードしました`;
+  
+  sendResponse({ success: true, message, filename });
+  
+  setTimeout(async () => {
+    chrome.downloads.download({
+      url: blobUrl,
+      filename: filename
+    }, (downloadId) => {
+      URL.revokeObjectURL(blobUrl);
+      if (chrome.runtime.lastError) {
+        console.error('Download failed:', chrome.runtime.lastError.message);
+      }
+    });
     
-    sendResponse({ success: true, message, filename });
-    
-    setTimeout(async () => {
-      chrome.downloads.download({
-        url: reader.result,
-        filename: filename
-      }, (downloadId) => {
-        if (chrome.runtime.lastError) {
-          console.error('Download failed:', chrome.runtime.lastError.message);
-        }
-      });
-      
-      isFetching = false;
-      shouldStop = false;
-      navigationCount = 0;
-      originalUrl = null;
-      currentComments = [];
-      currentArticleData = null;
-      currentArticleId = null;
-      currentBaseUrl = null;
-    }, 100);
-  };
-  reader.readAsDataURL(blob);
+    cleanupState();
+  }, 100);
 }
 
 async function resolvePickupArticleUrl(tabId, pickupUrl, sendResponse) {
@@ -375,7 +414,7 @@ async function resolvePickupArticleUrl(tabId, pickupUrl, sendResponse) {
     }
     
     if (!articleUrl) {
-      isFetching = false;
+      cleanupState();
       sendResponse({ success: false, message: '記事URLを取得できませんでした' });
       return;
     }
@@ -385,7 +424,7 @@ async function resolvePickupArticleUrl(tabId, pickupUrl, sendResponse) {
     
     fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl, sendResponse);
   } catch (err) {
-    isFetching = false;
+    cleanupState();
     sendResponse({ success: false, message: 'エラー: ' + err.message });
   }
 }
@@ -420,7 +459,7 @@ async function fetchExpertArticle(tabId, articleId, articleUrl, sendResponse) {
     }
     
     if (!articleData.body) {
-      isFetching = false;
+      cleanupState();
       sendResponse({ success: false, message: '記事本文を取得できませんでした' });
       return;
     }
@@ -431,7 +470,7 @@ async function fetchExpertArticle(tabId, articleId, articleUrl, sendResponse) {
       articleData
     }, sendResponse);
   } catch (err) {
-    isFetching = false;
+    cleanupState();
     sendResponse({ success: false, message: 'エラー: ' + err.message });
   }
 }
@@ -461,54 +500,37 @@ function downloadExpertArticle(data, sendResponse) {
   content += `----------------------------------------\n`;
   
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-  const reader = new FileReader();
-  reader.onload = async function() {
-    sendResponse({ success: true, message: 'エキスパート記事をダウンロードしました', filename });
-    
-    setTimeout(async () => {
-      chrome.downloads.download({
-        url: reader.result,
-        filename: filename
-      }, (downloadId) => {
-        if (chrome.runtime.lastError) {
-          console.error('Download failed:', chrome.runtime.lastError.message);
-        }
-      });
-      
-      if (navigationCount > 0 && originalUrl && targetTabId) {
-        try {
-          const tab = await chrome.tabs.get(targetTabId);
-          await chrome.windows.update(tab.windowId, { focused: true });
-          await chrome.tabs.update(targetTabId, { active: true });
-          await sleep(500);
-          await chrome.scripting.executeScript({
-            target: { tabId: targetTabId },
-            func: (steps) => { window.history.go(-steps); },
-            args: [navigationCount]
-          });
-        } catch (e) {
-          console.error('Failed to go back:', e);
-        }
+  const blobUrl = URL.createObjectURL(blob);
+  sendResponse({ success: true, message: 'エキスパート記事をダウンロードしました', filename });
+  
+  setTimeout(async () => {
+    chrome.downloads.download({
+      url: blobUrl,
+      filename: filename
+    }, (downloadId) => {
+      URL.revokeObjectURL(blobUrl);
+      if (chrome.runtime.lastError) {
+        console.error('Download failed:', chrome.runtime.lastError.message);
       }
-      
-      isFetching = false;
-      shouldStop = false;
-      navigationCount = 0;
-      originalUrl = null;
-      currentComments = [];
-      currentArticleData = null;
-      currentArticleId = null;
-      currentBaseUrl = null;
-    }, 100);
-  };
-  reader.readAsDataURL(blob);
+    });
+    
+    if (originalUrl && targetTabId) {
+      try {
+        const tab = await chrome.tabs.get(targetTabId);
+        await chrome.windows.update(tab.windowId, { focused: true });
+        await chrome.tabs.update(targetTabId, { active: true, url: originalUrl });
+      } catch (e) {
+        console.error('Failed to go back:', e);
+      }
+    }
+    
+    cleanupState();
+  }, 100);
 }
 
 async function fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl, sendResponse) {
   console.log('[fetchArticleAndComments] articleId=' + articleId + ' articleUrl=' + articleUrl + ' commentsUrl=' + commentsUrl);
   let articleData = { title: '', mediaName: '', publishDate: '', body: '' };
-  currentArticleId = articleId;
-  currentBaseUrl = commentsUrl;
   
   try {
     const currentUrl = (await chrome.tabs.get(tabId)).url;
@@ -583,7 +605,7 @@ async function fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl
       }
     }
   } catch (e) {
-    isFetching = false;
+    cleanupState();
   }
 
   fetchAllPages(tabId, articleId, commentsUrl, 1, [], articleData, sendResponse);
@@ -684,7 +706,7 @@ async function fetchAllPages(tabId, articleId, baseUrl, pageNum, allComments, ar
       console.log('[fetchAllPages] done, ' + allComments.length + ' comments');
       break;
     } catch (err) {
-      isFetching = false;
+      cleanupState();
       sendResponse({ success: false, message: 'エラー: ' + err.message });
       return;
     }
@@ -709,7 +731,7 @@ async function fetchAllPages(tabId, articleId, baseUrl, pageNum, allComments, ar
       comments: allComments
     }, sendResponse);
   } else {
-    isFetching = false;
+    cleanupState();
     sendResponse({ success: false, message: 'コメントが見つかりませんでした' });
   }
 }
@@ -793,49 +815,34 @@ function downloadComments(data, sendResponse) {
   });
   
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-  const reader = new FileReader();
-  reader.onload = async function() {
-    const message = wasStopped 
-      ? `${data.comments.length}件のコメントをダウンロードしました（停止）`
-      : `${data.comments.length}件のコメントをダウンロードしました`;
-    
-    sendResponse({ success: true, message, filename });
-    
-    setTimeout(async () => {
-      chrome.downloads.download({
-        url: reader.result,
-        filename: filename
-      }, (downloadId) => {
-        if (chrome.runtime.lastError) {
-          console.error('Download failed:', chrome.runtime.lastError.message);
-        }
-      });
-      
-      if (navigationCount > 0 && originalUrl && targetTabId) {
-        try {
-          const tab = await chrome.tabs.get(targetTabId);
-          await chrome.windows.update(tab.windowId, { focused: true });
-          await chrome.tabs.update(targetTabId, { active: true });
-          await sleep(500);
-          await chrome.scripting.executeScript({
-            target: { tabId: targetTabId },
-            func: (steps) => { window.history.go(-steps); },
-            args: [navigationCount]
-          });
-        } catch (e) {
-          console.error('Failed to go back:', e);
-        }
+  const blobUrl = URL.createObjectURL(blob);
+  const message = wasStopped 
+    ? `${data.comments.length}件のコメントをダウンロードしました（停止）`
+    : `${data.comments.length}件のコメントをダウンロードしました`;
+  
+  sendResponse({ success: true, message, filename });
+  
+  setTimeout(async () => {
+    chrome.downloads.download({
+      url: blobUrl,
+      filename: filename
+    }, (downloadId) => {
+      URL.revokeObjectURL(blobUrl);
+      if (chrome.runtime.lastError) {
+        console.error('Download failed:', chrome.runtime.lastError.message);
       }
-      
-      isFetching = false;
-      shouldStop = false;
-      navigationCount = 0;
-      originalUrl = null;
-      currentComments = [];
-      currentArticleData = null;
-      currentArticleId = null;
-      currentBaseUrl = null;
-    }, 100);
-  };
-  reader.readAsDataURL(blob);
+    });
+    
+    if (originalUrl && targetTabId) {
+      try {
+        const tab = await chrome.tabs.get(targetTabId);
+        await chrome.windows.update(tab.windowId, { focused: true });
+        await chrome.tabs.update(targetTabId, { active: true, url: originalUrl });
+      } catch (e) {
+        console.error('Failed to go back:', e);
+      }
+    }
+    
+    cleanupState();
+  }, 100);
 }

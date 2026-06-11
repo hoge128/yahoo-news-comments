@@ -1,25 +1,10 @@
+if (!window.__ynp_contentScriptLoaded) {
+window.__ynp_contentScriptLoaded = true;
+
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   // 送信元検証: 同一拡張からのメッセージのみ処理する
   if (sender.id !== chrome.runtime.id) return false;
 
-  if (request.action === 'ping') {
-    sendResponse({ success: true });
-    return false;
-  }
-  
-  if (request.action === 'extractCommentsFromPage') {
-    extractCommentsWithReplies(request.articleId).then((result) => {
-      sendResponse(result);
-    });
-    return true;
-  }
-  
-  if (request.action === 'checkNextPage') {
-    const hasNext = checkNextPageExists();
-    sendResponse({ hasNext });
-    return false;
-  }
-  
   if (request.action === 'getArticleTitle') {
     const title = document.title.replace('のコメント一覧 - Yahoo!ニュース', '').trim();
     sendResponse({ title });
@@ -67,6 +52,8 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 });
+
+} // end __ynp_contentScriptLoaded guard
 
 function checkNextPageExists() {
   const articlePath = window.location.pathname;
@@ -671,8 +658,7 @@ function scrollTimelineForMore() {
   });
 }
 
-function expandAllReplies() {
-  return new Promise(async (resolve) => {
+async function expandAllReplies() {
     let expandedCount = 0;
     let hasMore = true;
     let attempts = 0;
@@ -706,8 +692,7 @@ function expandAllReplies() {
       await new Promise(r => setTimeout(r, 1500));
     }
     
-    resolve(expandedCount);
-  });
+    return expandedCount;
 }
 
 function extractTimelineComments() {
