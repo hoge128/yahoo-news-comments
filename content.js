@@ -259,8 +259,8 @@ function findCommentsInJsonData(data, depth, parentKey, articleId) {
           label: item.label || '',
           reactions: {
             empathy: item.empathy || item.empathyCount || (isExpert ? item.thumbsUpCount || 0 : 0),
-            naruhodo: item.naruhodo || item.naruhodoCount || 0,
-            hmm: item.hmm || item.hmmCount || 0
+            naruhodo: item.naruhodo || item.naruhodoCount || item.insightCount || 0,
+            hmm: item.hmm || item.hmmCount || item.negativeCount || 0
           }
         };
         
