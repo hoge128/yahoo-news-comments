@@ -69,34 +69,23 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 });
 
 function checkNextPageExists() {
-  const links = document.querySelectorAll('a[href*="page="]');
-  for (const link of links) {
-    const href = link.getAttribute('href');
-    const match = href.match(/page=(\d+)/);
-    if (match) {
-      const pageNum = parseInt(match[1]);
-      const currentUrl = window.location.href;
-      const currentMatch = currentUrl.match(/page=(\d+)/);
-      const currentPage = currentMatch ? parseInt(currentMatch[1]) : 1;
-      if (pageNum === currentPage + 1) {
-        return true;
-      }
-    }
-  }
-  
+  const articlePath = window.location.pathname;
   const nextLinks = document.querySelectorAll('a, button');
   for (const el of nextLinks) {
     const text = el.textContent.trim();
     if (text === '次へ') {
+      const href = el.getAttribute('href') || '';
+      const pass = el.tagName !== 'A' || href.includes(articlePath);
+      if (!pass) continue;
       return true;
     }
   }
-  
   return false;
 }
 
 async function extractCommentsWithReplies(articleId) {
-  const replyButtons = document.querySelectorAll('button, [role="button"], a');
+  const commentSection = document.querySelector('#comment-main') || document;
+  const replyButtons = commentSection.querySelectorAll('button, [role="button"], a');
   const buttonsToClick = [];
   
   for (const btn of replyButtons) {
@@ -126,12 +115,13 @@ async function extractCommentsWithReplies(articleId) {
 
 function extractCommentsData(articleId) {
   const comments = [];
+  const commentSection = document.querySelector('#comment-main') || document;
   
-  const jsonScripts = document.querySelectorAll('script[type="application/json"]');
+  const jsonScripts = commentSection.querySelectorAll('script[type="application/json"]');
   for (const script of jsonScripts) {
     try {
       const data = JSON.parse(script.textContent);
-      const found = findCommentsInJsonData(data);
+      const found = findCommentsInJsonData(data, 0, '', articleId);
       if (found.length > 0) {
         return buildResult(articleId, found);
       }
@@ -140,7 +130,7 @@ function extractCommentsData(articleId) {
     }
   }
   
-  const commentLis = document.querySelectorAll('li.sc-169yn8p-0, li[class*="iERLZJ"]');
+  const commentLis = commentSection.querySelectorAll('li.sc-169yn8p-0, li[class*="iERLZJ"]');
   
   commentLis.forEach((li) => {
     const allCmtElements = li.querySelectorAll('[data-cl-params*="cmt_id"]');
@@ -199,7 +189,7 @@ function buildResult(articleId, comments) {
   };
 }
 
-function findCommentsInJsonData(data, depth, parentKey) {
+function findCommentsInJsonData(data, depth, parentKey, articleId) {
   if (depth === undefined) depth = 0;
   if (parentKey === undefined) parentKey = '';
   if (depth > 10 || !data || typeof data !== 'object') return [];
@@ -208,9 +198,17 @@ function findCommentsInJsonData(data, depth, parentKey) {
   const results = [];
   const seenIds = new Set();
   
+  function matchesArticleId(obj) {
+    if (!articleId || !obj) return true;
+    const aid = obj.articleId || obj.article_id || obj.shannonId || obj.shannon_id || '';
+    if (aid && aid !== articleId) return false;
+    return true;
+  }
+  
   if (Array.isArray(data)) {
     for (const item of data) {
       if (item && typeof item === 'object' && (item.body || item.text || item.comment)) {
+        if (!matchesArticleId(item)) continue;
         const itemId = item.cmtId || item.commentId || item.id || item.cmt_id;
         if (itemId && seenIds.has(itemId)) continue;
         if (itemId) seenIds.add(itemId);
@@ -231,7 +229,7 @@ function findCommentsInJsonData(data, depth, parentKey) {
         
         for (const key in item) {
           if (item[key] && typeof item[key] === 'object' && replyKeyPattern.test(key)) {
-            const replies = findCommentsInJsonData(item[key], depth + 1);
+            const replies = findCommentsInJsonData(item[key], depth + 1, '', articleId);
             for (const reply of replies) {
               const replyId = reply.id;
               if (replyId && seenIds.has(replyId)) continue;
@@ -243,7 +241,7 @@ function findCommentsInJsonData(data, depth, parentKey) {
         
         results.push(comment);
       } else {
-        const childResults = findCommentsInJsonData(item, depth + 1, parentKey);
+        const childResults = findCommentsInJsonData(item, depth + 1, parentKey, articleId);
         for (const child of childResults) {
           const childId = child.id;
           if (childId && seenIds.has(childId)) continue;
@@ -255,11 +253,13 @@ function findCommentsInJsonData(data, depth, parentKey) {
     return results;
   }
   
+  if (!matchesArticleId(data)) return [];
+  
   for (const key in data) {
     const childData = data[key];
     if (!childData || typeof childData !== 'object') continue;
     
-    const childResults = findCommentsInJsonData(childData, depth + 1, key);
+    const childResults = findCommentsInJsonData(childData, depth + 1, key, articleId);
     for (const child of childResults) {
       const childId = child.id;
       if (childId && seenIds.has(childId)) continue;
@@ -369,7 +369,8 @@ function extractCommentFromDOM(container) {
 
 function extractCommentsFallback() {
   const comments = [];
-  const fullText = document.body.textContent;
+  const commentSection = document.querySelector('#comment-main');
+  const fullText = commentSection ? commentSection.textContent : document.body.textContent;
   
   const patterns = [
     /このコメントを報告する([\s\S]*?)返信\d+件/g
@@ -509,12 +510,14 @@ function checkNextArticlePageExists() {
   const currentMatch = currentUrl.match(/[?&]page=(\d+)/);
   const currentPage = currentMatch ? parseInt(currentMatch[1]) : 1;
   const baseUrl = currentUrl.replace(/[?&]page=\d+/, '').replace(/[?&]$/, '').replace(/\?$/, '');
+  const articlePath = window.location.pathname;
 
   const links = document.querySelectorAll('a[href]');
   for (const link of links) {
     const href = link.getAttribute('href');
     if (!href) continue;
     if (href.indexOf('/comments') !== -1) continue;
+    if (!href.includes(articlePath)) continue;
 
     const match = href.match(/[?&]page=(\d+)/);
     if (match) {
@@ -748,3 +751,11 @@ function extractTimelineComments() {
   
   return comments;
 }
+
+window.__ynp_extractComments = async function(articleId) {
+  return extractCommentsWithReplies(articleId);
+};
+
+window.__ynp_checkNextPage = function() {
+  return checkNextPageExists();
+};

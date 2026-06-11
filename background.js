@@ -379,6 +379,7 @@ async function resolvePickupArticleUrl(tabId, pickupUrl, sendResponse) {
 }
 
 async function fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl, sendResponse) {
+  console.log('[fetchArticleAndComments] articleId=' + articleId + ' articleUrl=' + articleUrl + ' commentsUrl=' + commentsUrl);
   let articleData = { title: '', mediaName: '', publishDate: '', body: '' };
   currentArticleId = articleId;
   currentBaseUrl = commentsUrl;
@@ -465,8 +466,11 @@ async function fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl
 async function fetchAllPages(tabId, articleId, baseUrl, pageNum, allComments, articleData, sendResponse) {
   let currentPage = pageNum;
   
+  console.log('[fetchAllPages] START: articleId=' + articleId + ' baseUrl=' + baseUrl + ' pageNum=' + pageNum);
+  
   while (true) {
     if (shouldStop) {
+      console.log('[fetchAllPages] shouldStop=true');
       downloadComments({
         articleId,
         articleUrl: baseUrl.replace('/comments', ''),
@@ -477,21 +481,35 @@ async function fetchAllPages(tabId, articleId, baseUrl, pageNum, allComments, ar
     }
     
     const pageUrl = currentPage === 1 ? baseUrl : baseUrl + '?page=' + currentPage;
+    console.log('[fetchAllPages] Page ' + currentPage + ' -> ' + pageUrl);
     
     try {
       await navigateTab(tabId, { url: pageUrl });
       await sleep(1500);
       navigationCount++;
-      await ensureContentScriptInjected(tabId);
       
-      let result;
+      const actualUrl = (await chrome.tabs.get(tabId)).url;
+      console.log('[fetchAllPages] actualUrl: ' + actualUrl);
+      
+      let result = null;
       try {
-        result = await sendMessagePromise(tabId, { 
-          action: 'extractCommentsFromPage', 
-          articleId 
+        console.log('[fetchAllPages] executeScript extractComments...');
+        const execResult = await chrome.scripting.executeScript({
+          target: { tabId },
+          func: async (articleId) => {
+            if (window.__ynp_extractComments) {
+              return await window.__ynp_extractComments(articleId);
+            }
+            return null;
+          },
+          args: [articleId]
         });
+        if (execResult && execResult[0] && execResult[0].result) {
+          result = execResult[0].result;
+          console.log('[fetchAllPages] extract result: ' + (result.comments ? result.comments.length + ' comments' : 'null'));
+        }
       } catch (e) {
-        result = null;
+        console.log('[fetchAllPages] extract error: ' + e.message);
       }
       
       if (result && result.comments) {
@@ -511,18 +529,33 @@ async function fetchAllPages(tabId, articleId, baseUrl, pageNum, allComments, ar
       
       let hasNext = false;
       try {
-        const checkResult = await sendMessagePromise(tabId, { action: 'checkNextPage' });
-        hasNext = checkResult && checkResult.hasNext;
+        console.log('[fetchAllPages] executeScript checkNextPage...');
+        const checkExecResult = await chrome.scripting.executeScript({
+          target: { tabId },
+          func: () => {
+            if (window.__ynp_checkNextPage) {
+              return window.__ynp_checkNextPage();
+            }
+            return false;
+          }
+        });
+        if (checkExecResult && checkExecResult[0]) {
+          hasNext = checkExecResult[0].result;
+        }
+        console.log('[fetchAllPages] checkNextPage hasNext=' + hasNext);
       } catch (e) {
+        console.log('[fetchAllPages] checkNextPage error: ' + e.message);
         hasNext = false;
       }
       
       if (hasNext && currentPage < 100) {
+        console.log('[fetchAllPages] navigating to page ' + (currentPage + 1));
         await sleep(800);
         currentPage++;
         continue;
       }
       
+      console.log('[fetchAllPages] done, ' + allComments.length + ' comments');
       break;
     } catch (err) {
       isFetching = false;
