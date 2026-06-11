@@ -370,26 +370,29 @@ function downloadTimelineComments(data, sendResponse) {
   });
   
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-  const blobUrl = URL.createObjectURL(blob);
-  const message = wasStopped
-    ? `${data.comments.length}件のタイムラインコメントをダウンロードしました（停止）`
-    : `${data.comments.length}件のタイムラインコメントをダウンロードしました`;
-  
-  sendResponse({ success: true, message, filename });
-  
-  setTimeout(async () => {
-    chrome.downloads.download({
-      url: blobUrl,
-      filename: filename
-    }, (downloadId) => {
-      URL.revokeObjectURL(blobUrl);
-      if (chrome.runtime.lastError) {
-        console.error('Download failed:', chrome.runtime.lastError.message);
-      }
-    });
+  const reader = new FileReader();
+  reader.onload = async function() {
+    const blobUrl = reader.result;
+    const message = wasStopped
+      ? `${data.comments.length}件のタイムラインコメントをダウンロードしました（停止）`
+      : `${data.comments.length}件のタイムラインコメントをダウンロードしました`;
     
-    cleanupState();
-  }, 100);
+    sendResponse({ success: true, message, filename });
+    
+    setTimeout(async () => {
+      chrome.downloads.download({
+        url: blobUrl,
+        filename: filename
+      }, (downloadId) => {
+        if (chrome.runtime.lastError) {
+          console.error('Download failed:', chrome.runtime.lastError.message);
+        }
+      });
+      
+      cleanupState();
+    }, 100);
+  };
+  reader.readAsDataURL(blob);
 }
 
 async function resolvePickupArticleUrl(tabId, pickupUrl, sendResponse) {
@@ -739,34 +742,37 @@ function downloadComments(data, sendResponse) {
   });
   
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-  const blobUrl = URL.createObjectURL(blob);
-  const message = wasStopped 
-    ? `${data.comments.length}件のコメントをダウンロードしました（停止）`
-    : `${data.comments.length}件のコメントをダウンロードしました`;
-  
-  sendResponse({ success: true, message, filename });
-  
-  setTimeout(async () => {
-    chrome.downloads.download({
-      url: blobUrl,
-      filename: filename
-    }, (downloadId) => {
-      URL.revokeObjectURL(blobUrl);
-      if (chrome.runtime.lastError) {
-        console.error('Download failed:', chrome.runtime.lastError.message);
-      }
-    });
+  const reader = new FileReader();
+  reader.onload = async function() {
+    const blobUrl = reader.result;
+    const message = wasStopped 
+      ? `${data.comments.length}件のコメントをダウンロードしました（停止）`
+      : `${data.comments.length}件のコメントをダウンロードしました`;
     
-    if (originalUrl && targetTabId) {
-      try {
-        const tab = await chrome.tabs.get(targetTabId);
-        await chrome.windows.update(tab.windowId, { focused: true });
-        await chrome.tabs.update(targetTabId, { active: true, url: originalUrl });
-      } catch (e) {
-        console.error('Failed to go back:', e);
-      }
-    }
+    sendResponse({ success: true, message, filename });
     
-    cleanupState();
-  }, 100);
+    setTimeout(async () => {
+      chrome.downloads.download({
+        url: blobUrl,
+        filename: filename
+      }, (downloadId) => {
+        if (chrome.runtime.lastError) {
+          console.error('Download failed:', chrome.runtime.lastError.message);
+        }
+      });
+      
+      if (originalUrl && targetTabId) {
+        try {
+          const tab = await chrome.tabs.get(targetTabId);
+          await chrome.windows.update(tab.windowId, { focused: true });
+          await chrome.tabs.update(targetTabId, { active: true, url: originalUrl });
+        } catch (e) {
+          console.error('Failed to go back:', e);
+        }
+      }
+      
+      cleanupState();
+    }, 100);
+  };
+  reader.readAsDataURL(blob);
 }
