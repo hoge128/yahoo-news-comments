@@ -298,7 +298,14 @@ function downloadTimelineComments(data, sendResponse) {
   data.comments.forEach((comment, index) => {
     const num = index + 1;
     
-    content += `[${num}] ${comment.userName || '名無し'}\n`;
+    if (comment.isExpert) {
+      const labelMap = { commentary: '解説', supplement: '補足', viewpoint: '見解' };
+      const labelJa = labelMap[comment.label] || comment.label || 'エキスパート';
+      const titleStr = comment.expertTitle ? ` ${comment.expertTitle}` : '';
+      content += `[${num}] ★ ${comment.userName || '名無し'}（エキスパートコメント）【${labelJa}】${titleStr}\n`;
+    } else {
+      content += `[${num}] ${comment.userName || '名無し'}\n`;
+    }
     content += `投稿日: ${comment.date || '不明'}\n`;
     if (comment.articleTitle) {
       content += `記事: ${comment.articleTitle}\n`;
@@ -746,7 +753,14 @@ function downloadComments(data, sendResponse) {
   function formatComment(comment, index, depth) {
     const prefix = depth > 0 ? '  '.repeat(depth) + '└ ' : '';
     let output = '';
-    output += `[${index}] ${prefix}${comment.userName || '名無し'}\n`;
+    if (comment.isExpert) {
+      const labelMap = { commentary: '解説', supplement: '補足', viewpoint: '見解' };
+      const labelJa = labelMap[comment.label] || comment.label || 'エキスパート';
+      const titleStr = comment.expertTitle ? ` ${comment.expertTitle}` : '';
+      output += `[${index}] ${prefix}★ ${comment.userName || '名無し'}（エキスパートコメント）【${labelJa}】${titleStr}\n`;
+    } else {
+      output += `[${index}] ${prefix}${comment.userName || '名無し'}\n`;
+    }
     output += `${prefix}投稿日: ${comment.date || '不明'}\n`;
     output += `${prefix}${comment.text}\n`;
     if (comment.replyCount > 0) {

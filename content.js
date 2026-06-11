@@ -113,10 +113,56 @@ async function extractCommentsWithReplies(articleId) {
   return extractCommentsData(articleId);
 }
 
+function extractPreloadedState() {
+  if (window.__PRELOADED_STATE__) {
+    return window.__PRELOADED_STATE__;
+  }
+  const scripts = document.querySelectorAll('script');
+  for (const script of scripts) {
+    const text = script.textContent || '';
+    const marker = 'window.__PRELOADED_STATE__';
+    const idx = text.indexOf(marker);
+    if (idx === -1) continue;
+    const jsonStart = text.indexOf('{', idx);
+    if (jsonStart === -1) continue;
+    let depth = 0;
+    let inString = false;
+    let escape = false;
+    for (let i = jsonStart; i < text.length; i++) {
+      const ch = text[i];
+      if (escape) { escape = false; continue; }
+      if (ch === '\\') { escape = true; continue; }
+      if (ch === '"') { inString = !inString; continue; }
+      if (inString) continue;
+      if (ch === '{') depth++;
+      if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          try {
+            return JSON.parse(text.substring(jsonStart, i + 1));
+          } catch (e) {
+            console.warn('Failed to parse __PRELOADED_STATE__:', e.message);
+            return null;
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
 function extractCommentsData(articleId) {
   const comments = [];
   const commentSection = document.querySelector('#comment-main') || document;
-  
+
+  const preloaded = extractPreloadedState();
+  if (preloaded) {
+    const found = findCommentsInJsonData(preloaded, 0, '', articleId);
+    if (found.length > 0) {
+      return buildResult(articleId, found);
+    }
+  }
+
   const jsonScripts = commentSection.querySelectorAll('script[type="application/json"]');
   for (const script of jsonScripts) {
     try {
@@ -213,15 +259,19 @@ function findCommentsInJsonData(data, depth, parentKey, articleId) {
         if (itemId && seenIds.has(itemId)) continue;
         if (itemId) seenIds.add(itemId);
         
+        const isExpert = !!(item.commentator || item.propertyId === 'news_commentator');
         const comment = {
           id: itemId,
           userName: item.userName || item.user_name || item.name || '名無し',
           text: item.body || item.text || item.comment || '',
-          date: item.date || item.createdAt || item.created_at || '',
+          date: item.date || item.postDate || item.createdAt || item.created_at || '',
           replyCount: item.replyCount || item.reply_count || 0,
           replies: [],
+          isExpert: isExpert,
+          expertTitle: isExpert && item.commentator ? item.commentator.title || '' : '',
+          label: item.label || '',
           reactions: {
-            empathy: item.empathy || item.empathyCount || 0,
+            empathy: item.empathy || item.empathyCount || (isExpert ? item.thumbsUpCount || 0 : 0),
             naruhodo: item.naruhodo || item.naruhodoCount || 0,
             hmm: item.hmm || item.hmmCount || 0
           }
