@@ -458,74 +458,12 @@ async function fetchExpertArticle(tabId, articleId, articleUrl, sendResponse) {
       console.warn('Expert article body extraction failed:', e.message);
     }
     
-    if (!articleData.body) {
-      cleanupState();
-      sendResponse({ success: false, message: '記事本文を取得できませんでした' });
-      return;
-    }
-    
-    downloadExpertArticle({
-      articleId,
-      articleUrl,
-      articleData
-    }, sendResponse);
+    const commentsUrl = articleUrl + '/comments';
+    await fetchAllPages(tabId, articleId, commentsUrl, 1, [], articleData, sendResponse);
   } catch (err) {
     cleanupState();
     sendResponse({ success: false, message: 'エラー: ' + err.message });
   }
-}
-
-function downloadExpertArticle(data, sendResponse) {
-  const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, -5);
-  const filename = `yahoo_news_expert_${data.articleId}_${timestamp}.txt`;
-  const articleData = data.articleData || {};
-  
-  let content = `Yahoo!ニュース エキスパート記事 抽出結果\n`;
-  content += `========================================\n`;
-  content += `記事ID: ${data.articleId}\n`;
-  content += `記事URL: ${data.articleUrl}\n`;
-  content += `記事タイトル: ${articleData.title || '不明'}\n`;
-  if (articleData.mediaName) {
-    content += `メディア: ${articleData.mediaName}\n`;
-  }
-  if (articleData.publishDate) {
-    content += `公開日: ${articleData.publishDate}\n`;
-  }
-  content += `取得日時: ${new Date().toLocaleString('ja-JP')}\n`;
-  content += `========================================\n\n`;
-  
-  content += `【記事本文】\n`;
-  content += `----------------------------------------\n`;
-  content += `${articleData.body}\n`;
-  content += `----------------------------------------\n`;
-  
-  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-  const blobUrl = URL.createObjectURL(blob);
-  sendResponse({ success: true, message: 'エキスパート記事をダウンロードしました', filename });
-  
-  setTimeout(async () => {
-    chrome.downloads.download({
-      url: blobUrl,
-      filename: filename
-    }, (downloadId) => {
-      URL.revokeObjectURL(blobUrl);
-      if (chrome.runtime.lastError) {
-        console.error('Download failed:', chrome.runtime.lastError.message);
-      }
-    });
-    
-    if (originalUrl && targetTabId) {
-      try {
-        const tab = await chrome.tabs.get(targetTabId);
-        await chrome.windows.update(tab.windowId, { focused: true });
-        await chrome.tabs.update(targetTabId, { active: true, url: originalUrl });
-      } catch (e) {
-        console.error('Failed to go back:', e);
-      }
-    }
-    
-    cleanupState();
-  }, 100);
 }
 
 async function fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl, sendResponse) {
