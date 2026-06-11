@@ -30,7 +30,8 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
   
   if (request.action === 'extractTimelineComments') {
-    waitForTimelineComments().then((count) => {
+    waitForTimelineComments().then(async (count) => {
+      await expandTimelineText();
       const comments = extractTimelineComments();
       sendResponse({ comments, count });
     });
@@ -831,6 +832,22 @@ async function expandAllReplies() {
     return expandedCount;
 }
 
+async function expandTimelineText() {
+  const commentItems = document.querySelectorAll('div[class*="sc-15ry9ww-0"]');
+  for (const div of commentItems) {
+    const buttons = div.querySelectorAll('button');
+    for (const btn of buttons) {
+      if (btn.textContent.trim() === 'もっと見る') {
+        try {
+          btn.click();
+          await new Promise(r => setTimeout(r, 200));
+        } catch (e) { /* ignore */ }
+      }
+    }
+  }
+  await new Promise(r => setTimeout(r, 300));
+}
+
 function extractTimelineComments() {
   const comments = [];
   const seenIds = new Set();
@@ -906,7 +923,7 @@ function extractTimelineComments() {
     let insightCount = 0;
     let negativeCount = 0;
     const fullText = div.textContent;
-    const empathyMatch = fullText.match(/共感\s*(\d+)/);
+    const empathyMatch = fullText.match(/共感した?\s*(\d+)/);
     const insightMatch = fullText.match(/なるほど\s*(\d+)/);
     const negativeMatch = fullText.match(/うーん\s*(\d+)/);
     if (empathyMatch) empathyCount = parseInt(empathyMatch[1]);
