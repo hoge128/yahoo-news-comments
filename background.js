@@ -370,29 +370,26 @@ function downloadTimelineComments(data, sendResponse) {
   });
   
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-  const reader = new FileReader();
-  reader.onload = async function() {
-    const blobUrl = reader.result;
-    const message = wasStopped
-      ? `${data.comments.length}件のタイムラインコメントをダウンロードしました（停止）`
-      : `${data.comments.length}件のタイムラインコメントをダウンロードしました`;
+  const blobUrl = URL.createObjectURL(blob);
+  const message = wasStopped
+    ? `${data.comments.length}件のタイムラインコメントをダウンロードしました（停止）`
+    : `${data.comments.length}件のタイムラインコメントをダウンロードしました`;
+  
+  sendResponse({ success: true, message, filename });
+  
+  setTimeout(async () => {
+    chrome.downloads.download({
+      url: blobUrl,
+      filename: filename
+    }, (downloadId) => {
+      URL.revokeObjectURL(blobUrl);
+      if (chrome.runtime.lastError) {
+        console.error('Download failed:', chrome.runtime.lastError.message);
+      }
+    });
     
-    sendResponse({ success: true, message, filename });
-    
-    setTimeout(async () => {
-      chrome.downloads.download({
-        url: blobUrl,
-        filename: filename
-      }, (downloadId) => {
-        if (chrome.runtime.lastError) {
-          console.error('Download failed:', chrome.runtime.lastError.message);
-        }
-      });
-      
-      cleanupState();
-    }, 100);
-  };
-  reader.readAsDataURL(blob);
+    cleanupState();
+  }, 100);
 }
 
 async function resolvePickupArticleUrl(tabId, pickupUrl, sendResponse) {
@@ -503,39 +500,35 @@ function downloadExpertArticle(data, sendResponse) {
   content += `----------------------------------------\n`;
   
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-  const reader = new FileReader();
-  reader.onload = async function() {
-    const blobUrl = reader.result;
-    sendResponse({ success: true, message: 'エキスパート記事をダウンロードしました', filename });
-    
-    setTimeout(async () => {
-      chrome.downloads.download({
-        url: blobUrl,
-        filename: filename
-      }, (downloadId) => {
-        if (chrome.runtime.lastError) {
-          console.error('Download failed:', chrome.runtime.lastError.message);
-        }
-      });
-      
-      if (originalUrl && targetTabId) {
-        try {
-          const tab = await chrome.tabs.get(targetTabId);
-          await chrome.windows.update(tab.windowId, { focused: true });
-          await chrome.tabs.update(targetTabId, { active: true, url: originalUrl });
-        } catch (e) {
-          console.error('Failed to go back:', e);
-        }
+  const blobUrl = URL.createObjectURL(blob);
+  sendResponse({ success: true, message: 'エキスパート記事をダウンロードしました', filename });
+  
+  setTimeout(async () => {
+    chrome.downloads.download({
+      url: blobUrl,
+      filename: filename
+    }, (downloadId) => {
+      URL.revokeObjectURL(blobUrl);
+      if (chrome.runtime.lastError) {
+        console.error('Download failed:', chrome.runtime.lastError.message);
       }
-      
-      cleanupState();
-    }, 100);
-  };
-  reader.readAsDataURL(blob);
+    });
+    
+    if (originalUrl && targetTabId) {
+      try {
+        const tab = await chrome.tabs.get(targetTabId);
+        await chrome.windows.update(tab.windowId, { focused: true });
+        await chrome.tabs.update(targetTabId, { active: true, url: originalUrl });
+      } catch (e) {
+        console.error('Failed to go back:', e);
+      }
+    }
+    
+    cleanupState();
+  }, 100);
 }
 
 async function fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl, sendResponse) {
-  console.log('[fetchArticleAndComments] articleId=' + articleId + ' articleUrl=' + articleUrl + ' commentsUrl=' + commentsUrl);
   let articleData = { title: '', mediaName: '', publishDate: '', body: '' };
   
   try {
@@ -620,11 +613,8 @@ async function fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl
 async function fetchAllPages(tabId, articleId, baseUrl, pageNum, allComments, articleData, sendResponse) {
   let currentPage = pageNum;
   
-  console.log('[fetchAllPages] START: articleId=' + articleId + ' baseUrl=' + baseUrl + ' pageNum=' + pageNum);
-  
   while (true) {
     if (shouldStop) {
-      console.log('[fetchAllPages] shouldStop=true');
       downloadComments({
         articleId,
         articleUrl: baseUrl.replace('/comments', ''),
@@ -635,19 +625,14 @@ async function fetchAllPages(tabId, articleId, baseUrl, pageNum, allComments, ar
     }
     
     const pageUrl = currentPage === 1 ? baseUrl : baseUrl + '?page=' + currentPage;
-    console.log('[fetchAllPages] Page ' + currentPage + ' -> ' + pageUrl);
     
     try {
       await navigateTab(tabId, { url: pageUrl });
       await sleep(1500);
       navigationCount++;
       
-      const actualUrl = (await chrome.tabs.get(tabId)).url;
-      console.log('[fetchAllPages] actualUrl: ' + actualUrl);
-      
       let result = null;
       try {
-        console.log('[fetchAllPages] executeScript extractComments...');
         const execResult = await chrome.scripting.executeScript({
           target: { tabId },
           func: async (articleId) => {
@@ -660,10 +645,9 @@ async function fetchAllPages(tabId, articleId, baseUrl, pageNum, allComments, ar
         });
         if (execResult && execResult[0] && execResult[0].result) {
           result = execResult[0].result;
-          console.log('[fetchAllPages] extract result: ' + (result.comments ? result.comments.length + ' comments' : 'null'));
         }
       } catch (e) {
-        console.log('[fetchAllPages] extract error: ' + e.message);
+        // extract failed, continue
       }
       
       if (result && result.comments) {
@@ -683,7 +667,6 @@ async function fetchAllPages(tabId, articleId, baseUrl, pageNum, allComments, ar
       
       let hasNext = false;
       try {
-        console.log('[fetchAllPages] executeScript checkNextPage...');
         const checkExecResult = await chrome.scripting.executeScript({
           target: { tabId },
           func: () => {
@@ -696,20 +679,16 @@ async function fetchAllPages(tabId, articleId, baseUrl, pageNum, allComments, ar
         if (checkExecResult && checkExecResult[0]) {
           hasNext = checkExecResult[0].result;
         }
-        console.log('[fetchAllPages] checkNextPage hasNext=' + hasNext);
       } catch (e) {
-        console.log('[fetchAllPages] checkNextPage error: ' + e.message);
         hasNext = false;
       }
       
       if (hasNext && currentPage < 100) {
-        console.log('[fetchAllPages] navigating to page ' + (currentPage + 1));
         await sleep(800);
         currentPage++;
         continue;
       }
       
-      console.log('[fetchAllPages] done, ' + allComments.length + ' comments');
       break;
     } catch (err) {
       cleanupState();
@@ -822,37 +801,34 @@ function downloadComments(data, sendResponse) {
   });
   
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-  const reader = new FileReader();
-  reader.onload = async function() {
-    const blobUrl = reader.result;
-    const message = wasStopped 
-      ? `${data.comments.length}件のコメントをダウンロードしました（停止）`
-      : `${data.comments.length}件のコメントをダウンロードしました`;
-    
-    sendResponse({ success: true, message, filename });
-    
-    setTimeout(async () => {
-      chrome.downloads.download({
-        url: blobUrl,
-        filename: filename
-      }, (downloadId) => {
-        if (chrome.runtime.lastError) {
-          console.error('Download failed:', chrome.runtime.lastError.message);
-        }
-      });
-      
-      if (originalUrl && targetTabId) {
-        try {
-          const tab = await chrome.tabs.get(targetTabId);
-          await chrome.windows.update(tab.windowId, { focused: true });
-          await chrome.tabs.update(targetTabId, { active: true, url: originalUrl });
-        } catch (e) {
-          console.error('Failed to go back:', e);
-        }
+  const blobUrl = URL.createObjectURL(blob);
+  const message = wasStopped 
+    ? `${data.comments.length}件のコメントをダウンロードしました（停止）`
+    : `${data.comments.length}件のコメントをダウンロードしました`;
+  
+  sendResponse({ success: true, message, filename });
+  
+  setTimeout(async () => {
+    chrome.downloads.download({
+      url: blobUrl,
+      filename: filename
+    }, (downloadId) => {
+      URL.revokeObjectURL(blobUrl);
+      if (chrome.runtime.lastError) {
+        console.error('Download failed:', chrome.runtime.lastError.message);
       }
-      
-      cleanupState();
-    }, 100);
-  };
-  reader.readAsDataURL(blob);
+    });
+    
+    if (originalUrl && targetTabId) {
+      try {
+        const tab = await chrome.tabs.get(targetTabId);
+        await chrome.windows.update(tab.windowId, { focused: true });
+        await chrome.tabs.update(targetTabId, { active: true, url: originalUrl });
+      } catch (e) {
+        console.error('Failed to go back:', e);
+      }
+    }
+    
+    cleanupState();
+  }, 100);
 }
