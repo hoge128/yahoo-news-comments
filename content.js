@@ -419,7 +419,6 @@ function extractArticleBody() {
   const titleSelectors = [
     'h1[class*="title"]',
     '[class*="newsTitle"]',
-    'h1',
     '[class*="Headline"] h1',
     '[class*="headline"] h1'
   ];
@@ -428,6 +427,16 @@ function extractArticleBody() {
     if (el && el.textContent.trim().length > 0) {
       title = el.textContent.trim();
       break;
+    }
+  }
+  
+  if (!title) {
+    const articleEl = document.querySelector('article');
+    if (articleEl) {
+      const h1 = articleEl.querySelector('h1');
+      if (h1 && h1.textContent.trim().length > 0) {
+        title = h1.textContent.trim();
+      }
     }
   }
   
@@ -460,10 +469,12 @@ function extractArticleBody() {
     const bodyEl = document.querySelector(sel);
     if (!bodyEl) continue;
     
-    const paragraphs = bodyEl.querySelectorAll('p');
+    const targetEl = sel === 'article' ? bodyEl.querySelector('div') || bodyEl : bodyEl;
+    const paragraphs = targetEl.querySelectorAll('p');
     if (paragraphs.length > 0) {
       const texts = [];
       paragraphs.forEach(function(p) {
+        if (p.closest('[class*="sc-1qp4hwq"]')) return;
         const text = p.textContent.trim();
         if (text.length > 0) {
           texts.push(text);
@@ -474,7 +485,7 @@ function extractArticleBody() {
         break;
       }
     } else {
-      const text = bodyEl.textContent.trim();
+      const text = targetEl.textContent.trim();
       if (text.length > 50) {
         body = text;
         break;
