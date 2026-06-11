@@ -131,6 +131,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   // popup.js / content.js いずれも同一拡張IDなので通過する
   if (sender.id !== chrome.runtime.id) return false;
 
+  if (request.action === 'checkVersion') {
+    checkForUpdate().then((result) => {
+      sendResponse(result);
+    });
+    return true;
+  }
+
   if (request.action === 'getStatus') {
     sendResponse({ isFetching });
     return false;
@@ -779,4 +786,26 @@ function downloadComments(data, sendResponse) {
     sendResponse({ success: false, message: 'ファイルの作成に失敗しました' });
   };
   reader.readAsDataURL(blob);
+}
+
+async function checkForUpdate() {
+  try {
+    const currentVersion = chrome.runtime.getManifest().version;
+    const response = await fetch('https://api.github.com/repos/PeachGumi/yahoo-news-comments/releases/latest');
+    if (!response.ok) {
+      return { hasUpdate: false, currentVersion, error: 'API error' };
+    }
+    const data = await response.json();
+    const latestVersion = data.tag_name.replace(/^v/, '');
+    const hasUpdate = latestVersion !== currentVersion;
+    return {
+      hasUpdate,
+      currentVersion,
+      latestVersion,
+      releaseUrl: data.html_url,
+      releaseName: data.name || data.tag_name
+    };
+  } catch (e) {
+    return { hasUpdate: false, currentVersion: chrome.runtime.getManifest().version, error: e.message };
+  }
 }

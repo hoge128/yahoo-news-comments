@@ -23,6 +23,7 @@ document.addEventListener('DOMContentLoaded', () => {
   
   checkCurrentTab();
   checkFetchingStatus();
+  checkVersion();
   
   fetchButton.addEventListener('click', () => {
     const maxComments = isTimelineMode ? parseInt(commentCount.value) : undefined;
@@ -194,5 +195,24 @@ document.addEventListener('DOMContentLoaded', () => {
   
   function hideMessage() {
     messageEl.className = 'message';
+  }
+  
+  function checkVersion() {
+    const versionInfoEl = document.getElementById('versionInfo');
+    const updateBanner = document.getElementById('updateBanner');
+    const updateText = document.getElementById('updateText');
+    const updateLink = document.getElementById('updateLink');
+    
+    chrome.runtime.sendMessage({ action: 'checkVersion' }, (response) => {
+      if (chrome.runtime.lastError || !response) return;
+      
+      versionInfoEl.textContent = `v${response.currentVersion}`;
+      
+      if (response.hasUpdate) {
+        updateText.textContent = `v${response.latestVersion} に更新可能`;
+        updateLink.href = response.releaseUrl;
+        updateBanner.style.display = 'flex';
+      }
+    });
   }
 });

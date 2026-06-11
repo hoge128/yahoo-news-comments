@@ -94,10 +94,78 @@ async function extractCommentsWithReplies(articleId) {
   }
   
   if (buttonsToClick.length > 0) {
-    await new Promise(resolve => setTimeout(resolve, 500));
+    await new Promise(resolve => setTimeout(resolve, 1000));
   }
   
-  return extractCommentsData(articleId);
+  const result = extractCommentsData(articleId);
+  
+  if (result && result.comments) {
+    const replyAreaSelector = 'div[class*="sc-1uamfby"], div[class*="HtRNg"]';
+    const commentLis = commentSection.querySelectorAll('li.sc-169yn8p-0, li[class*="iERLZJ"]');
+    
+    for (const li of commentLis) {
+      const cmtEl = li.querySelector('[data-cl-params*="cmt_id"]');
+      if (!cmtEl) continue;
+      const params = cmtEl.getAttribute('data-cl-params') || '';
+      const cmtMatch = params.match(/cmt_id:([^;]+)/);
+      if (!cmtMatch) continue;
+      const parentId = cmtMatch[1];
+      
+      const parentComment = result.comments.find(c => c.id === parentId);
+      if (!parentComment) continue;
+      
+      const replyArea = li.querySelector(replyAreaSelector);
+      if (!replyArea) continue;
+      
+      const replyLis = replyArea.querySelectorAll('li[class*="sc-1v245k1"]');
+      for (const replyLi of replyLis) {
+        const replyArticle = replyLi.querySelector('article');
+        if (!replyArticle) continue;
+        
+        const nameEl = replyArticle.querySelector('h2, [class*="userName"], a[href*="/users/"]');
+        const name = nameEl ? nameEl.textContent.trim() : '';
+        
+        const pEl = replyArticle.querySelector('p');
+        const text = pEl ? pEl.textContent.trim() : '';
+        
+        const timeEl = replyArticle.querySelector('time');
+        const date = timeEl ? timeEl.textContent.trim() : '';
+        
+        if (!text) continue;
+        
+        const replyIdEl = replyArticle.querySelector('[data-cl-params*="cmt_id"]');
+        let replyId = '';
+        if (replyIdEl) {
+          const rParams = replyIdEl.getAttribute('data-cl-params') || '';
+          const rMatch = rParams.match(/cmt_id:([^;]+)/);
+          if (rMatch) replyId = rMatch[1];
+        }
+        
+        const empathyMatch = replyArticle.textContent.match(/共感した\s*(\d+)/);
+        const naruhodoMatch = replyArticle.textContent.match(/なるほど\s*(\d+)/);
+        const hmmMatch = replyArticle.textContent.match(/うーん\s*(\d+)/);
+        
+        parentComment.replies.push({
+          id: replyId,
+          userName: name,
+          text: text,
+          date: date,
+          replyCount: 0,
+          replies: [],
+          isExpert: false,
+          expertTitle: '',
+          label: '',
+          reactions: {
+            empathy: empathyMatch ? parseInt(empathyMatch[1]) : 0,
+            naruhodo: naruhodoMatch ? parseInt(naruhodoMatch[1]) : 0,
+            hmm: hmmMatch ? parseInt(hmmMatch[1]) : 0
+          }
+        });
+      }
+    }
+  }
+  
+  return result;
 }
 
 function extractPreloadedState() {
