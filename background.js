@@ -791,6 +791,21 @@ function downloadComments(data, sendResponse) {
 async function checkForUpdate() {
   try {
     const currentVersion = chrome.runtime.getManifest().version;
+    const CACHE_KEY = 'versionCheck';
+    const CACHE_TTL = 24 * 60 * 60 * 1000;
+
+    const cached = await chrome.storage.local.get(CACHE_KEY);
+    if (cached[CACHE_KEY] && (Date.now() - cached[CACHE_KEY].timestamp < CACHE_TTL)) {
+      const c = cached[CACHE_KEY];
+      return {
+        hasUpdate: c.latestVersion !== currentVersion,
+        currentVersion,
+        latestVersion: c.latestVersion,
+        releaseUrl: c.releaseUrl,
+        releaseName: c.releaseName
+      };
+    }
+
     const response = await fetch('https://api.github.com/repos/PeachGumi/yahoo-news-comments/releases/latest');
     if (!response.ok) {
       return { hasUpdate: false, currentVersion, error: 'API error' };
@@ -798,6 +813,16 @@ async function checkForUpdate() {
     const data = await response.json();
     const latestVersion = data.tag_name.replace(/^v/, '');
     const hasUpdate = latestVersion !== currentVersion;
+
+    await chrome.storage.local.set({
+      [CACHE_KEY]: {
+        latestVersion,
+        releaseUrl: data.html_url,
+        releaseName: data.name || data.tag_name,
+        timestamp: Date.now()
+      }
+    });
+
     return {
       hasUpdate,
       currentVersion,
