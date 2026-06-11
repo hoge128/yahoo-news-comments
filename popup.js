@@ -144,7 +144,9 @@ document.addEventListener('DOMContentLoaded', () => {
       countSelector.classList.add('hidden');
       fetchButton.innerHTML = 'コメントを取得してダウンロード';
       
-      if (!url.match(/https:\/\/news\.yahoo\.co\.jp\/(articles\/[a-f0-9]+|pickup\/\d+)/)) {
+      const isExpert = url.match(/\/expert\/articles\//);
+      
+      if (!url.match(/https:\/\/news\.yahoo\.co\.jp\/(expert\/)?articles\/[a-f0-9]+|pickup\/\d+/)) {
         modeInfoEl.textContent = '非対応';
         modeInfoEl.className = 'status-value error';
         articleInfoEl.textContent = 'Yahoo!ニュース記事を開いてください';
@@ -153,8 +155,14 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
       
-      modeInfoEl.textContent = '記事コメント';
-      modeInfoEl.className = 'status-value';
+      if (isExpert) {
+        modeInfoEl.textContent = 'エキスパート記事';
+        modeInfoEl.className = 'status-value success';
+        fetchButton.innerHTML = '記事本文を取得してダウンロード';
+      } else {
+        modeInfoEl.textContent = '記事コメント';
+        modeInfoEl.className = 'status-value';
+      }
       
       let articleId;
       const isPickup = url.match(/\/pickup\/(\d+)/);

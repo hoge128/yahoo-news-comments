@@ -138,16 +138,21 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         return;
       }
       
-      if (!url || !url.match(/https:\/\/news\.yahoo\.co\.jp\/(articles\/[a-f0-9]+|pickup\/\d+)/)) {
+      if (!url || !url.match(/https:\/\/news\.yahoo\.co\.jp\/(expert\/)?articles\/[a-f0-9]+|pickup\/\d+/)) {
         isFetching = false;
         sendResponse({ success: false, message: 'Yahoo!ニュースの記事ページで実行してください' });
         return;
       }
       
       const isPickup = url.match(/\/pickup\/\d+/);
+      const isExpert = url.match(/\/expert\/articles\//);
       
       if (isPickup) {
         resolvePickupArticleUrl(tab.id, url, sendResponse);
+      } else if (isExpert) {
+        const articleId = url.match(/\/articles\/([a-f0-9]+)/)[1];
+        const articleUrl = url.replace(/\/?(\?.*)?$/, '');
+        fetchExpertArticle(tab.id, articleId, articleUrl, sendResponse);
       } else {
         const articleId = url.match(/\/articles\/([a-f0-9]+)/)[1];
         const articleUrl = url.replace(/\/?(\?.*)?$/, '').replace(/\/comments$/, '');
@@ -376,6 +381,120 @@ async function resolvePickupArticleUrl(tabId, pickupUrl, sendResponse) {
     isFetching = false;
     sendResponse({ success: false, message: 'エラー: ' + err.message });
   }
+}
+
+async function fetchExpertArticle(tabId, articleId, articleUrl, sendResponse) {
+  try {
+    const currentUrl = (await chrome.tabs.get(tabId)).url;
+    const isOnPage = currentUrl === articleUrl || currentUrl.startsWith(articleUrl + '?');
+    
+    if (!isOnPage) {
+      await navigateTab(tabId, { url: articleUrl });
+      await sleep(1500);
+      navigationCount++;
+    }
+    
+    await ensureContentScriptInjected(tabId);
+    
+    let articleData = { title: '', mediaName: '', publishDate: '', body: '' };
+    try {
+      const bodyResult = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => {
+          if (window.__ynp_extractBody) return window.__ynp_extractBody();
+          return null;
+        }
+      });
+      if (bodyResult && bodyResult[0] && bodyResult[0].result) {
+        articleData = bodyResult[0].result;
+      }
+    } catch (e) {
+      console.warn('Expert article body extraction failed:', e.message);
+    }
+    
+    if (!articleData.body) {
+      isFetching = false;
+      sendResponse({ success: false, message: '記事本文を取得できませんでした' });
+      return;
+    }
+    
+    downloadExpertArticle({
+      articleId,
+      articleUrl,
+      articleData
+    }, sendResponse);
+  } catch (err) {
+    isFetching = false;
+    sendResponse({ success: false, message: 'エラー: ' + err.message });
+  }
+}
+
+function downloadExpertArticle(data, sendResponse) {
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, -5);
+  const filename = `yahoo_news_expert_${data.articleId}_${timestamp}.txt`;
+  const articleData = data.articleData || {};
+  
+  let content = `Yahoo!ニュース エキスパート記事 抽出結果\n`;
+  content += `========================================\n`;
+  content += `記事ID: ${data.articleId}\n`;
+  content += `記事URL: ${data.articleUrl}\n`;
+  content += `記事タイトル: ${articleData.title || '不明'}\n`;
+  if (articleData.mediaName) {
+    content += `メディア: ${articleData.mediaName}\n`;
+  }
+  if (articleData.publishDate) {
+    content += `公開日: ${articleData.publishDate}\n`;
+  }
+  content += `取得日時: ${new Date().toLocaleString('ja-JP')}\n`;
+  content += `========================================\n\n`;
+  
+  content += `【記事本文】\n`;
+  content += `----------------------------------------\n`;
+  content += `${articleData.body}\n`;
+  content += `----------------------------------------\n`;
+  
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const reader = new FileReader();
+  reader.onload = async function() {
+    sendResponse({ success: true, message: 'エキスパート記事をダウンロードしました', filename });
+    
+    setTimeout(async () => {
+      chrome.downloads.download({
+        url: reader.result,
+        filename: filename
+      }, (downloadId) => {
+        if (chrome.runtime.lastError) {
+          console.error('Download failed:', chrome.runtime.lastError.message);
+        }
+      });
+      
+      if (navigationCount > 0 && originalUrl && targetTabId) {
+        try {
+          const tab = await chrome.tabs.get(targetTabId);
+          await chrome.windows.update(tab.windowId, { focused: true });
+          await chrome.tabs.update(targetTabId, { active: true });
+          await sleep(500);
+          await chrome.scripting.executeScript({
+            target: { tabId: targetTabId },
+            func: (steps) => { window.history.go(-steps); },
+            args: [navigationCount]
+          });
+        } catch (e) {
+          console.error('Failed to go back:', e);
+        }
+      }
+      
+      isFetching = false;
+      shouldStop = false;
+      navigationCount = 0;
+      originalUrl = null;
+      currentComments = [];
+      currentArticleData = null;
+      currentArticleId = null;
+      currentBaseUrl = null;
+    }, 100);
+  };
+  reader.readAsDataURL(blob);
 }
 
 async function fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl, sendResponse) {

@@ -759,3 +759,7 @@ window.__ynp_extractComments = async function(articleId) {
 window.__ynp_checkNextPage = function() {
   return checkNextPageExists();
 };
+
+window.__ynp_extractBody = function() {
+  return extractArticleBody();
+};
