@@ -716,13 +716,7 @@ function downloadComments(data, sendResponse) {
       output += `${prefix}返信: ${comment.replyCount}件\n`;
     }
     if (comment.reactions) {
-      const reactions = [];
-      if (comment.reactions.empathy > 0) reactions.push(`共感: ${comment.reactions.empathy}`);
-      if (comment.reactions.naruhodo > 0) reactions.push(`なるほど: ${comment.reactions.naruhodo}`);
-      if (comment.reactions.hmm > 0) reactions.push(`うーん: ${comment.reactions.hmm}`);
-      if (reactions.length > 0) {
-        output += `${prefix}リアクション: ${reactions.join(', ')}\n`;
-      }
+      output += `${prefix}リアクション: 共感: ${comment.reactions.empathy || 0}, なるほど: ${comment.reactions.naruhodo || 0}, うーん: ${comment.reactions.hmm || 0}\n`;
     }
     output += `\n`;
     
