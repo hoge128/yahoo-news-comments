@@ -550,6 +550,8 @@ async function fetchArticleAndComments(tabId, articleId, articleUrl, commentsUrl
     }
   } catch (e) {
     cleanupState();
+    sendResponse({ success: false, message: '記事本文の取得中にエラーが発生しました' });
+    return;
   }
 
   fetchAllPages(tabId, articleId, commentsUrl, 1, [], articleData, sendResponse);
