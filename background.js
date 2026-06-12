@@ -369,9 +369,7 @@ function downloadTimelineComments(data, sendResponse) {
       content += `記事URL: ${comment.articleUrl}\n`;
     }
     content += `共感: ${comment.empathyCount || 0}, なるほど: ${comment.insightCount || 0}, うーん: ${comment.negativeCount || 0}\n`;
-    if (comment.replyCount > 0) {
-      content += `返信数: ${comment.replyCount}件\n`;
-    }
+    content += `返信数: ${comment.replyCount}件\n`;
     content += `\n${comment.text}\n`;
     content += `\n----------------------------------------\n\n`;
   });
@@ -725,9 +723,7 @@ function downloadComments(data, sendResponse) {
     }
     output += `${prefix}投稿日: ${comment.date || '不明'}\n`;
     output += `${prefix}${comment.text}\n`;
-    if (comment.replyCount > 0) {
-      output += `${prefix}返信: ${comment.replyCount}件\n`;
-    }
+    output += `${prefix}返信: ${comment.replyCount}件\n`;
     if (comment.reactions) {
       output += `${prefix}リアクション: 共感: ${comment.reactions.empathy || 0}, なるほど: ${comment.reactions.naruhodo || 0}, うーん: ${comment.reactions.hmm || 0}\n`;
     }

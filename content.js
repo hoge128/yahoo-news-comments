@@ -389,7 +389,7 @@ function findCommentsInJsonData(data, depth, parentKey, articleId) {
           userName: item.userName || item.user_name || item.name || '名無し',
           text: item.body || item.text || item.comment || '',
           date: item.date || item.postDate || item.createdAt || item.created_at || '',
-          replyCount: item.replyCount || item.reply_count || (item.reply && item.reply.totalResults) || 0,
+          replyCount: item.replyCount ?? item.reply_count ?? (item.reply && item.reply.totalResults) ?? 0,
           replies: [],
           isExpert: isExpert,
           expertTitle: isExpert && item.commentator ? item.commentator.title || '' : '',
